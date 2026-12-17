@@ -128,7 +128,7 @@ export function WorkspacePage() {
   useEffect(() => {
     if (!assignment) return;
     let active = true;
-    getSqlJs('/sql-wasm.wasm').then((SQL) => {
+    getSqlJs(`${import.meta.env.BASE_URL}sql-wasm.wasm`).then((SQL) => {
       if (!active) return;
       const rt = new AssignmentRuntime(SQL);
       runtimeRef.current = rt;

@@ -2,6 +2,8 @@
 
 Ứng dụng web thực hành và luyện thi T-SQL chạy hoàn toàn cục bộ trên trình duyệt bằng `sql.js` (WebAssembly) và Monaco Editor, giúp sinh viên ôn tập môn Cơ sở dữ liệu mà không cần cài đặt SQL Server.
 
+**Dùng trực tiếp trên web:** https://di4rk.github.io/sql-exam-studio/
+
 ## Mục tiêu ôn thi
 
 Dự án được xây dựng để phục vụ việc tự học và luyện giải đề thực hành Cơ sở dữ liệu:
