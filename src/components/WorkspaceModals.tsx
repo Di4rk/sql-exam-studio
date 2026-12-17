@@ -86,11 +86,13 @@ export function YourSchemaModal({
   onClose,
   schema,
   onReload,
+  onResetDb,
 }: {
   open: boolean;
   onClose: () => void;
   schema: StudentSchemaSnapshot;
   onReload: () => void;
+  onResetDb?: () => void;
 }) {
   const { t } = useApp();
   const [tablesOpen, setTablesOpen] = useState(true);
@@ -115,6 +117,14 @@ export function YourSchemaModal({
             </h2>
           </div>
           <div className="flex items-center gap-2">
+            {onResetDb && hasContent && (
+              <button
+                onClick={onResetDb}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/30 px-3 py-1.5 text-xs font-medium text-rose-400 hover:bg-rose-500/10"
+              >
+                {t('Xóa schema đã tạo', 'Reset practice DB')}
+              </button>
+            )}
             <button
               onClick={onReload}
               className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium hover:bg-secondary"

@@ -104,7 +104,10 @@ export function WorkspacePage() {
 
   // Exam timer & Focus Monitor
   const [secondsLeft, setSecondsLeft] = useState((assignment?.durationMinutes || 75) * 60);
+  const [nowClock, setNowClock] = useState(() => new Date());
   const [violations, setViolations] = useState(0);
+  const [violationLog, setViolationLog] = useState<{ time: string; reason: string }[]>([]);
+  const [violationPopoverOpen, setViolationPopoverOpen] = useState(false);
   const [needsFullscreen, setNeedsFullscreen] = useState(initialMode === 'exam' && !isLocked);
 
   // SQL runtime & results
@@ -164,7 +167,12 @@ export function WorkspacePage() {
     };
   }, [assignment?.id]);
 
-  // Countdown timer in Exam Mode
+  // Wall-clock tick for timer tooltip + countdown in Exam Mode
+  useEffect(() => {
+    const clock = setInterval(() => setNowClock(new Date()), 1000);
+    return () => clearInterval(clock);
+  }, []);
+
   useEffect(() => {
     if (mode !== 'exam' || isLocked || !assignment) return;
     const timer = setInterval(() => {
@@ -186,6 +194,8 @@ export function WorkspacePage() {
     if (mode !== 'exam' || isLocked || !assignment) return;
 
     const recordViolation = (reason: string) => {
+      const timeStr = new Date().toLocaleTimeString('vi-VN', { hour12: false });
+      setViolationLog((prev) => [...prev, { time: timeStr, reason }]);
       setViolations((prev) => {
         const next = prev + 1;
         if (next >= 3) {
@@ -200,7 +210,12 @@ export function WorkspacePage() {
 
     const onVisibility = () => {
       if (document.hidden) {
-        recordViolation('Rời khỏi màn hình làm bài');
+        recordViolation('Rời khỏi thẻ trình duyệt');
+      }
+    };
+    const onBlur = () => {
+      if (!document.hidden) {
+        recordViolation('Mất tiêu điểm cửa sổ (Window blur)');
       }
     };
     const onFullscreenChange = () => {
@@ -211,9 +226,11 @@ export function WorkspacePage() {
     };
 
     document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('blur', onBlur);
     document.addEventListener('fullscreenchange', onFullscreenChange);
     return () => {
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('blur', onBlur);
       document.removeEventListener('fullscreenchange', onFullscreenChange);
     };
   }, [mode, isLocked, assignment?.id]);
@@ -373,6 +390,14 @@ export function WorkspacePage() {
     setDownloadMenuOpen(false);
   };
 
+  const completionDispRef = useRef<{ dispose: () => void } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      completionDispRef.current?.dispose();
+    };
+  }, []);
+
   const handleEditorMount: OnMount = (editor, monaco) => {
     editorRef.current = editor;
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => {
@@ -380,6 +405,62 @@ export function WorkspacePage() {
     });
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
       handleManualSave();
+    });
+
+    completionDispRef.current?.dispose();
+    const keywords = [
+      'SELECT', 'DISTINCT', 'TOP', 'WITH TIES', 'FROM', 'WHERE', 'INNER JOIN', 'LEFT JOIN',
+      'RIGHT JOIN', 'ON', 'GROUP BY', 'HAVING', 'ORDER BY', 'ASC', 'DESC', 'AS', 'AND', 'OR',
+      'NOT', 'IN', 'BETWEEN', 'LIKE', 'IS NULL', 'IS NOT NULL', 'EXISTS', 'NOT EXISTS',
+      'INTERSECT', 'EXCEPT', 'UNION', 'COUNT', 'SUM', 'AVG', 'MIN', 'MAX', 'YEAR', 'MONTH',
+      'DAY', 'DATEPART', 'QUARTER', 'ISNULL', 'LEN', 'LEFT', 'RIGHT', 'GETDATE',
+      'CREATE TABLE', 'ALTER TABLE', 'ADD', 'ALTER COLUMN', 'DROP COLUMN', 'ADD CONSTRAINT',
+      'PRIMARY KEY', 'FOREIGN KEY', 'REFERENCES', 'CHECK', 'CREATE TRIGGER', 'FOR INSERT, UPDATE',
+      'INSERT INTO', 'VALUES', 'UPDATE', 'SET', 'DELETE FROM', 'RAISERROR', 'ROLLBACK TRANSACTION',
+      'CHAR', 'VARCHAR', 'INT', 'SMALLDATETIME', 'MONEY', 'FLOAT',
+    ];
+    const tableNames = assignment?.tables.map((tbl) => tbl.name) ?? [];
+    const columnNames = Array.from(
+      new Set(assignment?.tables.flatMap((tbl) => tbl.columns.map((c) => c.name)) ?? [])
+    );
+
+    completionDispRef.current = monaco.languages.registerCompletionItemProvider('sql', {
+      provideCompletionItems: (
+        model: Parameters<Parameters<typeof monaco.languages.registerCompletionItemProvider>[1]['provideCompletionItems']>[0],
+        position: Parameters<Parameters<typeof monaco.languages.registerCompletionItemProvider>[1]['provideCompletionItems']>[1]
+      ) => {
+        const word = model.getWordUntilPosition(position);
+        const range = {
+          startLineNumber: position.lineNumber,
+          endLineNumber: position.lineNumber,
+          startColumn: word.startColumn,
+          endColumn: word.endColumn,
+        };
+        return {
+          suggestions: [
+            ...keywords.map((kw) => ({
+              label: kw,
+              kind: monaco.languages.CompletionItemKind.Keyword,
+              insertText: kw,
+              range,
+            })),
+            ...tableNames.map((tbl) => ({
+              label: tbl,
+              kind: monaco.languages.CompletionItemKind.Struct,
+              insertText: tbl,
+              detail: 'Table',
+              range,
+            })),
+            ...columnNames.map((col) => ({
+              label: col,
+              kind: monaco.languages.CompletionItemKind.Field,
+              insertText: col,
+              detail: 'Column',
+              range,
+            })),
+          ],
+        };
+      },
     });
   };
 
@@ -547,9 +628,12 @@ export function WorkspacePage() {
 
         {/* Right Header Controls */}
         <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
-          {/* Timer / Mode badge */}
+          {/* Timer / Mode badge (hover shows current wall-clock time) */}
           <div
-            className={`hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-xs font-semibold md:flex ${
+            title={`${t('Giờ hiện tại:', 'Current time:')} ${nowClock.toLocaleTimeString('vi-VN', {
+              hour12: false,
+            })} · ${nowClock.toLocaleDateString('vi-VN')}`}
+            className={`hidden shrink-0 cursor-default items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-xs font-semibold md:flex ${
               isLocked
                 ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-400'
                 : mode === 'exam'
@@ -867,14 +951,45 @@ export function WorkspacePage() {
 
           {/* Focus Monitor Status Bar in Exam Mode */}
           {mode === 'exam' && (
-            <div className="flex shrink-0 items-center justify-between border-t bg-card px-3 py-1.5 text-xs">
-              <span className="flex items-center gap-1.5 font-medium text-amber-400">
-                <AlertTriangle className="h-3.5 w-3.5" />
-                Focus Monitor
-              </span>
-              <span className="rounded bg-secondary px-2 py-0.5 font-mono font-semibold">
-                {violations}/3
-              </span>
+            <div className="relative flex shrink-0 items-center justify-between border-t bg-card px-3 py-1.5 text-xs">
+              {violationPopoverOpen && (
+                <div className="absolute right-3 bottom-9 left-3 z-40 rounded-xl border bg-popover p-3 shadow-xl">
+                  <div className="mb-1.5 flex items-center justify-between font-semibold">
+                    <span>{t('Nhật ký Focus Monitor', 'Focus Monitor Log')}</span>
+                    <button
+                      onClick={() => setViolationPopoverOpen(false)}
+                      className="text-muted-foreground hover:text-foreground"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  {violationLog.length === 0 ? (
+                    <div className="text-emerald-500">
+                      {t('Chưa có vi phạm nào. Hãy giữ tập trung!', 'No violations yet. Stay focused!')}
+                    </div>
+                  ) : (
+                    <ul className="max-h-32 space-y-1 overflow-y-auto text-[11px] text-amber-400">
+                      {violationLog.map((v, idx) => (
+                        <li key={idx}>
+                          [{v.time}] {v.reason}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+              <button
+                onClick={() => setViolationPopoverOpen((v) => !v)}
+                className="flex w-full items-center justify-between text-left hover:opacity-80"
+              >
+                <span className="flex items-center gap-1.5 font-medium text-amber-400">
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                  Focus Monitor
+                </span>
+                <span className="rounded bg-secondary px-2 py-0.5 font-mono font-semibold">
+                  {violations}/3
+                </span>
+              </button>
             </div>
           )}
         </section>
@@ -1247,6 +1362,13 @@ export function WorkspacePage() {
         onReload={() => {
           if (runtimeRef.current) {
             setStudentSchema(runtimeRef.current.getStudentSchema());
+          }
+        }}
+        onResetDb={() => {
+          if (runtimeRef.current) {
+            runtimeRef.current.resetStudentDb();
+            setStudentSchema(runtimeRef.current.getStudentSchema());
+            showToast(t('Đã xóa toàn bộ bảng thực hành vừa tạo.', 'Practice database reset.'));
           }
         }}
       />
