@@ -429,31 +429,76 @@ export function splitSqlStatements(sql: string): string[] {
   const stmts: string[] = [];
   let cur = '';
   let inStr = false;
-  let depth = 0;
+  let parenDepth = 0;
+  let blockDepth = 0;
+
   for (let i = 0; i < sql.length; i++) {
     const ch = sql[i];
+    const next = sql[i + 1];
+
     if (inStr) {
       cur += ch;
-      if (ch === "'" && sql[i + 1] === "'") {
+      if (ch === "'" && next === "'") {
         cur += sql[++i];
       } else if (ch === "'") {
         inStr = false;
       }
       continue;
     }
+
+    // Skip single-line comments without counting BEGIN/END or ; inside them
+    if (ch === '-' && next === '-') {
+      while (i < sql.length && sql[i] !== '\n') {
+        cur += sql[i++];
+      }
+      if (i < sql.length) cur += sql[i];
+      continue;
+    }
+
+    // Skip block comments without counting BEGIN/END or ; inside them
+    if (ch === '/' && next === '*') {
+      cur += '/*';
+      i += 2;
+      while (i < sql.length && !(sql[i] === '*' && sql[i + 1] === '/')) {
+        cur += sql[i++];
+      }
+      if (i < sql.length) {
+        cur += '*/';
+        i++;
+      }
+      continue;
+    }
+
     if (ch === "'") {
       inStr = true;
       cur += ch;
     } else if (ch === '(') {
-      depth++;
+      parenDepth++;
       cur += ch;
     } else if (ch === ')') {
-      depth = Math.max(0, depth - 1);
+      parenDepth = Math.max(0, parenDepth - 1);
       cur += ch;
-    } else if (ch === ';' && depth === 0) {
+    } else if (ch === ';' && parenDepth === 0 && blockDepth === 0) {
       if (cur.trim()) stmts.push(cur.trim());
       cur = '';
     } else {
+      // Track BEGIN/CASE ... END blocks so semicolons inside triggers/blocks stay intact
+      if (/[A-Za-z]/.test(ch) && (i === 0 || !/[A-Za-z0-9_]/.test(sql[i - 1]))) {
+        const rest = sql.slice(i);
+        const wordMatch = rest.match(/^(BEGIN|CASE|END)\b/i);
+        if (wordMatch) {
+          const kw = wordMatch[1].toUpperCase();
+          if (kw === 'BEGIN') {
+            if (!/^BEGIN\s+(?:TRAN|TRANSACTION|DISTRIBUTED)\b/i.test(rest)) {
+              blockDepth++;
+            }
+          } else if (kw === 'CASE') {
+            blockDepth++;
+          } else if (kw === 'END') {
+            blockDepth = Math.max(0, blockDepth - 1);
+          }
+        }
+      }
       cur += ch;
     }
   }
@@ -682,10 +727,11 @@ export class AssignmentRuntime {
 
   private executeDdlStatement(stmt: string): { warning?: string } {
     const trimmed = stmt.trim();
-    if (!trimmed) return {};
+    const effective = stripSqlComments(trimmed).trim();
+    if (!effective) return {};
 
     // Handle CREATE/USE/DROP DATABASE gracefully
-    if (/^\s*(CREATE|USE|ALTER|DROP)\s+DATABASE\b/i.test(trimmed)) {
+    if (/^\s*(CREATE|USE|ALTER|DROP)\s+DATABASE\b/i.test(effective)) {
       return {
         warning:
           'Lưu ý: Môi trường thực hành đã cấp sẵn CSDL riêng cho từng đề nên không cần CREATE/USE DATABASE. Trình chạy đã tự bỏ qua lệnh này.',
@@ -693,7 +739,7 @@ export class AssignmentRuntime {
     }
 
     // Handle CREATE TRIGGER (T-SQL syntax)
-    const trigMatch = trimmed.match(
+    const trigMatch = effective.match(
       /^\s*CREATE\s+(?:OR\s+ALTER\s+)?TRIGGER\s+([A-Za-z0-9_[\]]+)\s+ON\s+([A-Za-z0-9_[\]]+)\s+(?:FOR|AFTER|INSTEAD\s+OF)\s+([A-Za-z0-9_,\s]+?)\s+AS\b/i
     );
     if (trigMatch) {
@@ -708,7 +754,7 @@ export class AssignmentRuntime {
     }
 
     // Handle ALTER TABLE ... ALTER COLUMN ...
-    const alterColMatch = trimmed.match(
+    const alterColMatch = effective.match(
       /^\s*ALTER\s+TABLE\s+([A-Za-z0-9_[\]]+)\s+ALTER\s+COLUMN\s+([A-Za-z0-9_[\]]+)\s+(.+)$/i
     );
     if (alterColMatch) {
@@ -720,7 +766,7 @@ export class AssignmentRuntime {
     }
 
     // Handle ALTER TABLE ... ADD CONSTRAINT ... CHECK / FK / PK / UNIQUE
-    const addConstraintMatch = trimmed.match(
+    const addConstraintMatch = effective.match(
       /^\s*ALTER\s+TABLE\s+([A-Za-z0-9_[\]]+)\s+ADD\s+(?:CONSTRAINT\s+([A-Za-z0-9_[\]]+)\s+)?(CHECK|FOREIGN\s+KEY|PRIMARY\s+KEY|UNIQUE)\s*(.+)$/i
     );
     if (addConstraintMatch) {
@@ -735,7 +781,7 @@ export class AssignmentRuntime {
     }
 
     // Handle ALTER TABLE ... DROP COLUMN ... (in case SQLite older syntax fails or succeeds)
-    const dropColMatch = trimmed.match(
+    const dropColMatch = effective.match(
       /^\s*ALTER\s+TABLE\s+([A-Za-z0-9_[\]]+)\s+DROP\s+COLUMN\s+([A-Za-z0-9_[\]]+)/i
     );
     if (dropColMatch) {
