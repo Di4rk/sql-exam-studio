@@ -35,6 +35,8 @@ import { AssignmentRuntime, getSqlJs } from '../engine/tsqlEngine';
 import { useApp, type PracticeMode } from '../context/AppContext';
 import {
   ConfirmSubmitExamModal,
+  DuplicateTabModal,
+  ExamSummaryModal,
   FullscreenGateModal,
   HelpGuidelinesModal,
   SubmittedCodeModal,
@@ -62,6 +64,7 @@ export function WorkspacePage() {
     saveDraft,
     submissions,
     submitQuestion,
+    submitQuestionsBatch,
     completedAssignments,
     markAssignmentCompleted,
     editorSettings,
@@ -100,60 +103,92 @@ export function WorkspacePage() {
   const [helpModalOpen, setHelpModalOpen] = useState(false);
   const [submitExamModalOpen, setSubmitExamModalOpen] = useState(false);
   const [exitModalOpen, setExitModalOpen] = useState(false);
+  const [summaryModalOpen, setSummaryModalOpen] = useState(false);
+  const [summaryReason, setSummaryReason] = useState<'manual' | 'timeout' | 'violations'>('manual');
+  const [summaryStats, setSummaryStats] = useState({ submitted: 0, passed: 0, score: 0, maxScore: 0 });
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [toastKind, setToastKind] = useState<'success' | 'warn' | 'error'>('success');
 
-  // Exam timer & Focus Monitor
+  // Exam timer & Strict Focus Monitor
   const [secondsLeft, setSecondsLeft] = useState((assignment?.durationMinutes || 75) * 60);
   const [nowClock, setNowClock] = useState(() => new Date());
   const [violations, setViolations] = useState(0);
   const [violationLog, setViolationLog] = useState<{ time: string; reason: string }[]>([]);
   const [violationPopoverOpen, setViolationPopoverOpen] = useState(false);
   const [needsFullscreen, setNeedsFullscreen] = useState(initialMode === 'exam' && !isLocked);
+  const [duplicateTab, setDuplicateTab] = useState(false);
+  const lastViolationAtRef = useRef<number>(0);
+  const tabIdRef = useRef<string>(`tab-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+  const broadcastRef = useRef<BroadcastChannel | null>(null);
+  const finalizedRef = useRef<boolean>(false);
 
   // SQL runtime & results
   const runtimeRef = useRef<AssignmentRuntime | null>(null);
   const editorRef = useRef<Parameters<OnMount>[0] | null>(null);
   const [sqlReady, setSqlReady] = useState(false);
+  const [wasmError, setWasmError] = useState<string | null>(null);
   const [result, setResult] = useState<WorkspaceResult | null>(null);
   const [studentSchema, setStudentSchema] = useState<StudentSchemaSnapshot>({ tables: [], triggers: [] });
   const [sampleInstances, setSampleInstances] = useState<TableSample[]>([]);
   const [saveTick, setSaveTick] = useState<string | null>(null);
+  const [localCode, setLocalCode] = useState<string>('');
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
 
-  const showToast = useCallback((msg: string) => {
+  const showToast = useCallback((msg: string, kind: 'success' | 'warn' | 'error' = 'success') => {
+    setToastKind(kind);
     setToastMsg(msg);
-    setTimeout(() => setToastMsg((cur) => (cur === msg ? null : cur)), 3200);
+    setTimeout(() => setToastMsg((cur) => (cur === msg ? null : cur)), 3600);
   }, []);
+
+  const loadSqlEngine = useCallback(() => {
+    if (!assignment) return () => {};
+    let active = true;
+    setWasmError(null);
+    setSqlReady(false);
+
+    getSqlJs(`${import.meta.env.BASE_URL}sql-wasm.wasm`)
+      .then((SQL) => {
+        if (!active) return;
+        runtimeRef.current?.dispose();
+        const rt = new AssignmentRuntime(SQL);
+        runtimeRef.current = rt;
+        setSqlReady(true);
+
+        const previewDb = new SQL.Database();
+        try {
+          previewDb.run(assignment.setupDdl);
+          previewDb.run(assignment.seedSql);
+          const samples: TableSample[] = assignment.tables.map((tbl) => {
+            const res = previewDb.exec(`SELECT * FROM "${tbl.name}" LIMIT 3;`);
+            return {
+              name: tbl.name,
+              columns: res[0]?.columns ?? tbl.columns.map((c) => c.name),
+              rows: (res[0]?.values as (string | number | null)[][]) ?? [],
+            };
+          });
+          setSampleInstances(samples);
+        } finally {
+          previewDb.close();
+        }
+      })
+      .catch((err) => {
+        if (!active) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        setWasmError(msg);
+        showToast('Không tải được trình chạy SQL (WASM). Bấm biểu tượng Wi-Fi để thử lại.', 'error');
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [assignment?.id, showToast]);
 
   // Load sql.js runtime + sample 3 rows per table for Schema -> Instances tab
   useEffect(() => {
     if (!assignment) return;
-    let active = true;
-    getSqlJs(`${import.meta.env.BASE_URL}sql-wasm.wasm`).then((SQL) => {
-      if (!active) return;
-      const rt = new AssignmentRuntime(SQL);
-      runtimeRef.current = rt;
-      setSqlReady(true);
+    finalizedRef.current = Boolean(completedAssignments[assignment.id]);
+    const cleanup = loadSqlEngine();
 
-      // Extract 3 sample rows per table from seeded Instructor DB
-      const previewDb = new SQL.Database();
-      try {
-        previewDb.run(assignment.setupDdl);
-        previewDb.run(assignment.seedSql);
-        const samples: TableSample[] = assignment.tables.map((tbl) => {
-          const res = previewDb.exec(`SELECT * FROM "${tbl.name}" LIMIT 3;`);
-          return {
-            name: tbl.name,
-            columns: res[0]?.columns ?? tbl.columns.map((c) => c.name),
-            rows: (res[0]?.values as (string | number | null)[][]) ?? [],
-          };
-        });
-        setSampleInstances(samples);
-      } finally {
-        previewDb.close();
-      }
-    });
-
-    // Expand all tables by default in Schema tab
     const initExp: Record<string, boolean> = {};
     assignment.tables.forEach((tbl) => {
       initExp[tbl.name] = true;
@@ -161,11 +196,112 @@ export function WorkspacePage() {
     setExpandedTables(initExp);
 
     return () => {
-      active = false;
+      cleanup();
       runtimeRef.current?.dispose();
       runtimeRef.current = null;
     };
   }, [assignment?.id]);
+
+  // Keep localCode synced when switching questions or when assignment changes
+  const initialQuestionCode = useMemo(() => {
+    if (!currentQuestion) return '';
+    if (isLocked && submissions[currentQuestion.id]) return submissions[currentQuestion.id].code;
+    if (drafts[currentQuestion.id] !== undefined) return drafts[currentQuestion.id];
+    if (submissions[currentQuestion.id]) return submissions[currentQuestion.id].code;
+    return currentQuestion.starterSql || '';
+  }, [currentQuestion?.id, isLocked]);
+
+  useEffect(() => {
+    setLocalCode(initialQuestionCode);
+    setHasUnsavedChanges(false);
+    setShowReferenceHint(false);
+    setShowExpectedTable(false);
+  }, [initialQuestionCode, currentQuestion?.id]);
+
+  // Helper to atomically finalize exam (manual / timeout / 3/3 violations)
+  const finalizeExam = useCallback(
+    (reason: 'manual' | 'timeout' | 'violations') => {
+      if (!assignment || finalizedRef.current) return;
+      finalizedRef.current = true;
+
+      const latestCurrentCode = editorRef.current?.getValue() ?? localCode;
+      const batchToSubmit: { questionId: string; code: string; passed?: boolean }[] = [];
+      const mergedSubs: Record<string, { code: string; passed?: boolean }> = {};
+
+      for (const q of assignment.questions) {
+        const existingSub = submissions[q.id];
+        if (existingSub) {
+          mergedSubs[q.id] = { code: existingSub.code, passed: existingSub.passed };
+        }
+        const candidateCode =
+          currentQuestion && q.id === currentQuestion.id ? latestCurrentCode : drafts[q.id];
+
+        if (!existingSub && candidateCode && candidateCode.trim()) {
+          let passed: boolean | undefined;
+          if (runtimeRef.current) {
+            try {
+              const r = runtimeRef.current.runCode(assignment, q, candidateCode, false);
+              passed = r.status === 'test_success' || r.status === 'exec_success';
+            } catch {
+              passed = undefined;
+            }
+          }
+          batchToSubmit.push({ questionId: q.id, code: candidateCode, passed });
+          mergedSubs[q.id] = { code: candidateCode, passed };
+        }
+      }
+
+      if (batchToSubmit.length > 0) {
+        submitQuestionsBatch(assignment.id, batchToSubmit);
+      }
+
+      let submittedCount = 0;
+      let passedCount = 0;
+      let score = 0;
+      let maxScore = 0;
+      for (const q of assignment.questions) {
+        maxScore += q.points;
+        const m = mergedSubs[q.id];
+        if (m) {
+          submittedCount++;
+          if (m.passed) {
+            passedCount++;
+            score += q.points;
+          }
+        }
+      }
+
+      markAssignmentCompleted(assignment.id);
+      setSubmitExamModalOpen(false);
+      setExitModalOpen(false);
+      setNeedsFullscreen(false);
+      setDuplicateTab(false);
+      setSummaryStats({
+        submitted: submittedCount,
+        passed: passedCount,
+        score,
+        maxScore,
+      });
+      setSummaryReason(reason);
+      setSummaryModalOpen(true);
+
+      if (document.fullscreenElement) {
+        document.exitFullscreen().catch(() => {});
+      }
+    },
+    [
+      assignment,
+      currentQuestion,
+      drafts,
+      localCode,
+      submissions,
+      submitQuestionsBatch,
+      markAssignmentCompleted,
+    ]
+  );
+
+  const finalizeExamRef = useRef(finalizeExam);
+  finalizeExamRef.current = finalizeExam;
 
   // Wall-clock tick for timer tooltip + countdown in Exam Mode
   useEffect(() => {
@@ -174,95 +310,172 @@ export function WorkspacePage() {
   }, []);
 
   useEffect(() => {
-    if (mode !== 'exam' || isLocked || !assignment) return;
+    if (mode !== 'exam' || isLocked || !assignment || duplicateTab) return;
     const timer = setInterval(() => {
       setSecondsLeft((prev) => {
         if (prev <= 1) {
           clearInterval(timer);
-          markAssignmentCompleted(assignment.id);
-          showToast('Hết giờ làm bài! Hệ thống đã tự động nộp bài.');
+          finalizeExamRef.current('timeout');
           return 0;
         }
         return prev - 1;
       });
     }, 1000);
     return () => clearInterval(timer);
+  }, [mode, isLocked, assignment?.id, duplicateTab]);
+
+  // Single-Tab Enforcement (BroadcastChannel) in Exam Mode
+  useEffect(() => {
+    if (mode !== 'exam' || isLocked || !assignment || typeof BroadcastChannel === 'undefined') {
+      return;
+    }
+    const ch = new BroadcastChannel(`ses_exam_lock_${assignment.id}`);
+    broadcastRef.current = ch;
+    ch.postMessage({ type: 'CLAIM_TAB', tabId: tabIdRef.current });
+
+    ch.onmessage = (ev) => {
+      if (ev.data?.type === 'CLAIM_TAB' && ev.data.tabId !== tabIdRef.current) {
+        setDuplicateTab(true);
+      }
+    };
+
+    return () => {
+      ch.close();
+      broadcastRef.current = null;
+    };
   }, [mode, isLocked, assignment?.id]);
 
-  // Focus Monitor in Exam Mode
+  // Ultra-Strict Focus Monitor in Exam Mode
   useEffect(() => {
-    if (mode !== 'exam' || isLocked || !assignment) return;
+    if (mode !== 'exam' || isLocked || !assignment || duplicateTab) return;
 
-    const recordViolation = (reason: string) => {
+    const recordViolation = (reason: string, force = false) => {
+      if (finalizedRef.current) return;
+      const now = Date.now();
+      if (!force && now - lastViolationAtRef.current < 1200) return;
+      lastViolationAtRef.current = now;
+
       const timeStr = new Date().toLocaleTimeString('vi-VN', { hour12: false });
       setViolationLog((prev) => [...prev, { time: timeStr, reason }]);
       setViolations((prev) => {
         const next = prev + 1;
         if (next >= 3) {
-          markAssignmentCompleted(assignment.id);
-          showToast(`Vi phạm 3/3 (${reason}). Bài thi đã tự động nộp và khóa.`);
+          showToast(`Vi phạm 3/3 (${reason}). Bài thi đã tự động nộp và khóa.`, 'error');
+          setTimeout(() => finalizeExamRef.current('violations'), 50);
+        } else if (next === 2) {
+          showToast(`Cảnh báo cuối 2/3 (${reason}): Thêm 1 lần vi phạm sẽ tự nộp bài!`, 'error');
         } else {
-          showToast(`Cảnh báo Focus Monitor ${next}/3: ${reason}`);
+          showToast(`Cảnh báo Focus Monitor ${next}/3: ${reason}`, 'warn');
         }
         return next;
       });
     };
 
     const onVisibility = () => {
-      if (document.hidden) {
-        recordViolation('Rời khỏi thẻ trình duyệt');
-      }
+      if (document.hidden) recordViolation('Chuyển thẻ trình duyệt');
     };
     const onBlur = () => {
-      if (!document.hidden) {
-        recordViolation('Mất tiêu điểm cửa sổ (Window blur)');
-      }
+      recordViolation('Rời cửa sổ thi / mở ứng dụng khác');
     };
     const onFullscreenChange = () => {
-      if (!document.fullscreenElement && mode === 'exam' && !isLocked) {
+      if (!document.fullscreenElement && !finalizedRef.current) {
         setNeedsFullscreen(true);
-        recordViolation('Thoát chế độ toàn màn hình');
+        recordViolation('Thoát chế độ toàn màn hình', true);
       }
     };
+    const onClipboard = (e: ClipboardEvent) => {
+      e.preventDefault();
+      recordViolation(`Thao tác ${e.type.toUpperCase()} không được phép`);
+    };
+    const onContextMenu = (e: MouseEvent) => {
+      e.preventDefault();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      const k = e.key.toLowerCase();
+      if (e.key === 'PrintScreen') {
+        e.preventDefault();
+        recordViolation('Phát hiện phím chụp màn hình (PrintScreen)');
+        return;
+      }
+      if (e.key === 'F12' || ((e.ctrlKey || e.metaKey) && e.shiftKey && ['i', 'j', 'c'].includes(k)) || ((e.ctrlKey || e.metaKey) && k === 'u')) {
+        e.preventDefault();
+        recordViolation('Phát hiện thao tác mở DevTools / xem mã nguồn');
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && ['s', '3', '4', '5'].includes(k)) {
+        e.preventDefault();
+        recordViolation('Phát hiện phím tắt chụp màn hình');
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && ['c', 'x', 'v'].includes(k)) {
+        e.preventDefault();
+        recordViolation(`Phím tắt ${k.toUpperCase()} bị khóa trong chế độ thi`);
+      }
+    };
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    const onPopState = () => {
+      window.history.pushState({ examLock: true }, '');
+      showToast('Nút Back bị vô hiệu hóa khi đang thi. Hãy dùng nút Thoát.', 'warn');
+    };
+
+    window.history.pushState({ examLock: true }, '');
+
+    const devToolsTimer = setInterval(() => {
+      if (window.screen.width >= 1024 && !document.hidden) {
+        const wDiff = window.outerWidth - window.innerWidth;
+        const hDiff = window.outerHeight - window.innerHeight;
+        if (wDiff > 180 || hDiff > 180) {
+          recordViolation('Phát hiện cửa sổ DevTools đang mở');
+        }
+      }
+    }, 2500);
 
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('blur', onBlur);
     document.addEventListener('fullscreenchange', onFullscreenChange);
+    document.addEventListener('copy', onClipboard);
+    document.addEventListener('cut', onClipboard);
+    document.addEventListener('paste', onClipboard);
+    document.addEventListener('contextmenu', onContextMenu);
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('beforeunload', onBeforeUnload);
+    window.addEventListener('popstate', onPopState);
+
     return () => {
+      clearInterval(devToolsTimer);
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('blur', onBlur);
       document.removeEventListener('fullscreenchange', onFullscreenChange);
+      document.removeEventListener('copy', onClipboard);
+      document.removeEventListener('cut', onClipboard);
+      document.removeEventListener('paste', onClipboard);
+      document.removeEventListener('contextmenu', onContextMenu);
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      window.removeEventListener('popstate', onPopState);
     };
-  }, [mode, isLocked, assignment?.id]);
-
-  // Sync query param ?q=
-  useEffect(() => {
-    if (!currentQuestion) return;
-    setShowReferenceHint(false);
-    setShowExpectedTable(false);
-  }, [currentQuestion?.id]);
-
-  const currentCode = useMemo(() => {
-    if (!currentQuestion) return '';
-    if (drafts[currentQuestion.id] !== undefined) return drafts[currentQuestion.id];
-    if (submissions[currentQuestion.id]) return submissions[currentQuestion.id].code;
-    return currentQuestion.starterSql || '';
-  }, [currentQuestion, drafts, submissions]);
+  }, [mode, isLocked, assignment?.id, duplicateTab, showToast]);
 
   const handleCodeChange = (val: string | undefined) => {
     if (!currentQuestion || isLocked) return;
     const nextVal = val ?? '';
+    setLocalCode(nextVal);
     if (editorSettings.autoSave) {
       saveDraft(currentQuestion.id, nextVal);
+      setHasUnsavedChanges(false);
     } else {
-      saveDraft(currentQuestion.id, nextVal);
+      setHasUnsavedChanges(true);
     }
   };
 
   const handleManualSave = useCallback(() => {
     if (!currentQuestion) return;
-    const code = editorRef.current?.getValue() ?? currentCode;
+    const code = editorRef.current?.getValue() ?? localCode;
     saveDraft(currentQuestion.id, code);
+    setHasUnsavedChanges(false);
     const now = new Date();
     setSaveTick(
       `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(
@@ -270,12 +483,22 @@ export function WorkspacePage() {
       ).padStart(2, '0')}`
     );
     showToast(t('Đã lưu bản nháp vào trình duyệt', 'Saved draft to browser storage'));
-  }, [currentQuestion, currentCode, saveDraft, showToast, t]);
+  }, [currentQuestion, localCode, saveDraft, showToast, t]);
 
   const handleExecute = useCallback(() => {
-    if (!assignment || !currentQuestion || !runtimeRef.current) return;
+    if (!assignment || !currentQuestion) return;
+    if (!runtimeRef.current) {
+      showToast(
+        wasmError
+          ? t('Trình chạy SQL bị lỗi tải WASM. Hãy bấm biểu tượng Wi-Fi để thử lại.', 'SQL engine failed to load. Click Wi-Fi icon to retry.')
+          : t('Trình chạy SQL đang khởi tạo, thử lại sau giây lát.', 'SQL engine is still loading.'),
+        'warn'
+      );
+      return;
+    }
+
     const editor = editorRef.current;
-    let codeToRun = editor?.getValue() ?? currentCode;
+    let codeToRun = editor?.getValue() ?? localCode;
     let isSelection = false;
 
     if (editor) {
@@ -294,17 +517,16 @@ export function WorkspacePage() {
     setShowResultPane(true);
     setShowExpectedTable(false);
     setStudentSchema(runtimeRef.current.getStudentSchema());
-  }, [assignment, currentQuestion, currentCode]);
+  }, [assignment, currentQuestion, localCode, wasmError, showToast, t]);
 
   const handleSubmitQuestion = () => {
     if (!assignment || !currentQuestion || isLocked) return;
-    const code = editorRef.current?.getValue() ?? currentCode;
+    const code = editorRef.current?.getValue() ?? localCode;
     if (!code.trim()) {
-      showToast(t('Vui lòng nhập SQL trước khi nộp câu này.', 'Please write SQL before submitting.'));
+      showToast(t('Vui lòng nhập SQL trước khi nộp câu này.', 'Please write SQL before submitting.'), 'warn');
       return;
     }
 
-    // Also run check so we record passed status
     let passed: boolean | undefined;
     if (runtimeRef.current) {
       const res = runtimeRef.current.runCode(assignment, currentQuestion, code, false);
@@ -314,12 +536,17 @@ export function WorkspacePage() {
       passed = res.status === 'test_success' || res.status === 'exec_success';
     }
 
+    const hadSubmission = Boolean(submissions[currentQuestion.id]);
     saveDraft(currentQuestion.id, code);
+    setHasUnsavedChanges(false);
     submitQuestion(assignment.id, currentQuestion.id, code, passed);
     showToast(
-      submissions[currentQuestion.id]
+      hadSubmission
         ? t('Đã nộp lại phiên bản mới cho câu hỏi này!', 'Resubmitted successfully!')
-        : t('Đã nộp câu hỏi thành công!', 'Submitted question successfully!')
+        : passed === false
+        ? t('Đã lưu bài nộp (kết quả chưa khớp đáp án, hãy kiểm tra lại).', 'Submitted (test failed — please review output).')
+        : t('Đã nộp câu hỏi thành công!', 'Submitted question successfully!'),
+      passed === false ? 'warn' : 'success'
     );
   };
 
@@ -328,25 +555,14 @@ export function WorkspacePage() {
     if (!window.confirm(t('Xóa nội dung đang soạn của câu hiện tại?', 'Reset editor content for this question?'))) {
       return;
     }
+    setLocalCode('');
     saveDraft(currentQuestion.id, '');
+    setHasUnsavedChanges(false);
     setResult(null);
   };
 
   const handleSubmitWholeExam = () => {
-    if (!assignment) return;
-    // Auto-submit any unsubmitted questions that have draft code
-    for (const q of assignment.questions) {
-      const draft = drafts[q.id];
-      if (!submissions[q.id] && draft && draft.trim()) {
-        submitQuestion(assignment.id, q.id, draft);
-      }
-    }
-    markAssignmentCompleted(assignment.id);
-    setSubmitExamModalOpen(false);
-    if (document.fullscreenElement) {
-      document.exitFullscreen().catch(() => {});
-    }
-    showToast(t('Đã nộp toàn bài thi thành công!', 'Exam submitted successfully!'));
+    finalizeExam('manual');
   };
 
   const handleDownloadSingleSql = () => {
@@ -391,6 +607,10 @@ export function WorkspacePage() {
   };
 
   const completionDispRef = useRef<{ dispose: () => void } | null>(null);
+  const handleExecuteRef = useRef(handleExecute);
+  handleExecuteRef.current = handleExecute;
+  const handleManualSaveRef = useRef(handleManualSave);
+  handleManualSaveRef.current = handleManualSave;
 
   useEffect(() => {
     return () => {
@@ -401,10 +621,10 @@ export function WorkspacePage() {
   const handleEditorMount: OnMount = (editor, monaco) => {
     editorRef.current = editor;
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => {
-      handleExecute();
+      handleExecuteRef.current();
     });
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
-      handleManualSave();
+      handleManualSaveRef.current();
     });
 
     completionDispRef.current?.dispose();
@@ -538,8 +758,22 @@ export function WorkspacePage() {
     <div className="flex h-screen w-full flex-col overflow-hidden bg-background text-foreground">
       {/* Toast notification */}
       {toastMsg && (
-        <div className="fixed top-16 right-4 z-50 flex items-center gap-2 rounded-xl border bg-popover px-4 py-2.5 text-sm shadow-xl">
-          <CheckCircle2 className="h-4 w-4 text-emerald-500" />
+        <div
+          className={`fixed top-16 right-4 z-[80] flex max-w-sm items-center gap-2 rounded-xl border px-4 py-2.5 text-sm shadow-xl ${
+            toastKind === 'error'
+              ? 'border-rose-500/40 bg-rose-950/90 text-rose-100'
+              : toastKind === 'warn'
+              ? 'border-amber-500/40 bg-amber-950/90 text-amber-100'
+              : 'bg-popover text-foreground'
+          }`}
+        >
+          {toastKind === 'error' ? (
+            <XCircle className="h-4 w-4 shrink-0 text-rose-400" />
+          ) : toastKind === 'warn' ? (
+            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+          ) : (
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" />
+          )}
           <span>{toastMsg}</span>
         </div>
       )}
@@ -724,7 +958,7 @@ export function WorkspacePage() {
         </div>
       </header>
 
-      {/* Submitted Banner */}
+      {/* Submitted / Near-max Violation Banner */}
       {isLocked && (
         <div className="flex shrink-0 items-center justify-center gap-2 border-b border-emerald-500/30 bg-emerald-500/15 px-4 py-1.5 text-xs font-medium text-emerald-400">
           <CheckCircle2 className="h-3.5 w-3.5" />
@@ -732,6 +966,17 @@ export function WorkspacePage() {
             {t(
               'Bài làm này đã được nộp. Bạn có thể xem lại câu trả lời nhưng không thể chỉnh sửa.',
               'This assignment has been submitted. You can review your answers but cannot make changes.'
+            )}
+          </span>
+        </div>
+      )}
+      {!isLocked && mode === 'exam' && violations === 2 && (
+        <div className="flex shrink-0 items-center justify-center gap-2 border-b border-rose-500/40 bg-rose-500/15 px-4 py-1.5 text-xs font-semibold text-rose-400">
+          <AlertTriangle className="h-3.5 w-3.5" />
+          <span>
+            {t(
+              'Cảnh báo đỏ (2/3): Thêm 1 lần vi phạm nữa bài thi sẽ tự động nộp và khóa lại!',
+              'Final Warning (2/3): One more violation will auto-submit and lock your exam!'
             )}
           </span>
         </div>
@@ -814,7 +1059,11 @@ export function WorkspacePage() {
                         </pre>
                         {!isLocked && (
                           <button
-                            onClick={() => saveDraft(currentQuestion.id, currentQuestion.referenceSql)}
+                            onClick={() => {
+                              setLocalCode(currentQuestion.referenceSql);
+                              saveDraft(currentQuestion.id, currentQuestion.referenceSql);
+                              setHasUnsavedChanges(false);
+                            }}
                             className="mt-2 rounded-lg border bg-background px-2.5 py-1 text-xs font-medium hover:bg-secondary"
                           >
                             {t('Chép vào trình soạn thảo', 'Copy to editor')}
@@ -1013,21 +1262,42 @@ export function WorkspacePage() {
             }`}
           >
             <div className="flex shrink-0 items-center gap-1.5">
-              <span
-                title={sqlReady ? 'SQL Engine Ready' : 'Loading WASM...'}
-                className={`inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 ${
-                  sqlReady ? 'text-emerald-400' : 'text-amber-400'
+              <button
+                type="button"
+                onClick={() => {
+                  if (wasmError || !sqlReady) loadSqlEngine();
+                }}
+                title={
+                  wasmError
+                    ? `Lỗi tải SQL WASM: ${wasmError} (Bấm để tải lại)`
+                    : sqlReady
+                    ? 'SQL Engine Ready'
+                    : 'Đang tải SQL Engine (WASM)...'
+                }
+                className={`inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 hover:bg-white/10 ${
+                  wasmError ? 'text-rose-400' : sqlReady ? 'text-emerald-400' : 'text-amber-400'
                 }`}
               >
                 <Wifi className="h-3.5 w-3.5" />
-              </span>
+              </button>
 
               <button
                 onClick={handleManualSave}
-                title={saveTick ? `Đã lưu lúc ${saveTick} (Ctrl+S)` : 'Lưu nháp (Ctrl+S)'}
-                className="shrink-0 rounded-md p-1.5 text-emerald-400 hover:bg-white/10"
+                title={
+                  hasUnsavedChanges
+                    ? 'Có thay đổi chưa lưu — bấm Ctrl+S để lưu'
+                    : saveTick
+                    ? `Đã lưu lúc ${saveTick} (Ctrl+S)`
+                    : 'Lưu nháp (Ctrl+S)'
+                }
+                className={`relative shrink-0 rounded-md p-1.5 hover:bg-white/10 ${
+                  hasUnsavedChanges ? 'text-amber-400' : 'text-emerald-400'
+                }`}
               >
                 <Save className="h-3.5 w-3.5" />
+                {hasUnsavedChanges && (
+                  <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-amber-400" />
+                )}
               </button>
 
               <button
@@ -1116,7 +1386,7 @@ export function WorkspacePage() {
               height="100%"
               language="sql"
               theme={theme === 'dark' ? 'vs-dark' : 'light'}
-              value={currentCode}
+              value={localCode}
               onChange={handleCodeChange}
               onMount={handleEditorMount}
               options={{
@@ -1336,7 +1606,7 @@ export function WorkspacePage() {
 
               <button
                 onClick={handleSubmitQuestion}
-                disabled={isLocked || !sqlReady}
+                disabled={isLocked}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-4 py-1.5 text-xs font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-40"
               >
                 <Send className="h-3.5 w-3.5" />
@@ -1408,15 +1678,39 @@ export function WorkspacePage() {
         open={exitModalOpen}
         title={t('Thoát màn hình thi?', 'Exit Exam?')}
         message={t(
-          'Bạn có muốn nộp bài và thoát, hay chỉ thoát tạm thời để quay lại trang chi tiết?',
-          'Do you want to submit & exit, or return to the assignment detail page?'
+          'Bạn có muốn nộp bài và thoát, hay quay lại tiếp tục làm bài?',
+          'Do you want to submit & exit, or return to the exam?'
         )}
         confirmLabel={t('Nộp và thoát', 'Submit & Exit')}
         onConfirm={() => {
-          handleSubmitWholeExam();
-          navigate(`/student/assignments/${assignment.id}`);
+          finalizeExam('manual');
         }}
         onCancel={() => setExitModalOpen(false)}
+      />
+
+      <DuplicateTabModal
+        open={duplicateTab && mode === 'exam' && !isLocked}
+        onTakeOver={() => {
+          setDuplicateTab(false);
+          broadcastRef.current?.postMessage({ type: 'CLAIM_TAB', tabId: tabIdRef.current });
+        }}
+        onGoBack={() => navigate(`/student/assignments/${assignment.id}`)}
+      />
+
+      <ExamSummaryModal
+        open={summaryModalOpen}
+        reason={summaryReason}
+        submittedCount={summaryStats.submitted}
+        passedCount={summaryStats.passed}
+        totalQuestions={assignment.questions.length}
+        score={summaryStats.score}
+        maxScore={summaryStats.maxScore}
+        violations={violations}
+        isExamMode={mode === 'exam'}
+        onDownloadSql={handleDownloadSingleSql}
+        onDownloadZip={handleDownloadZipSql}
+        onReview={() => setSummaryModalOpen(false)}
+        onBackDetail={() => navigate(`/student/assignments/${assignment.id}`)}
       />
     </div>
   );

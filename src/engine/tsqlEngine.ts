@@ -15,6 +15,9 @@ export function getSqlJs(wasmPath = '/sql-wasm.wasm'): Promise<SqlJsStatic> {
   if (!sqlJsPromise) {
     sqlJsPromise = initSqlJs({
       locateFile: () => wasmPath,
+    }).catch((err) => {
+      sqlJsPromise = null;
+      throw err;
     });
   }
   return sqlJsPromise;
@@ -417,6 +420,36 @@ export function transpileTSql(
       return `CAST(strftime('%d', ${expr}) AS INTEGER)`;
     }
     return `DATEPART(${args.join(', ')})`;
+  });
+  sql = replaceFunctionCall(sql, 'DATEDIFF', (args) => {
+    const part = (args[0] || '').trim().toUpperCase();
+    const startExpr = args[1] || "''";
+    const endExpr = args[2] || "''";
+    if (part === 'DAY' || part === 'DD' || part === 'D') {
+      return `CAST(julianday(${endExpr}) - julianday(${startExpr}) AS INTEGER)`;
+    }
+    if (part === 'YEAR' || part === 'YY' || part === 'YYYY') {
+      return `(CAST(strftime('%Y', ${endExpr}) AS INTEGER) - CAST(strftime('%Y', ${startExpr}) AS INTEGER))`;
+    }
+    if (part === 'MONTH' || part === 'MM' || part === 'M') {
+      return `((CAST(strftime('%Y', ${endExpr}) AS INTEGER) - CAST(strftime('%Y', ${startExpr}) AS INTEGER)) * 12 + (CAST(strftime('%m', ${endExpr}) AS INTEGER) - CAST(strftime('%m', ${startExpr}) AS INTEGER)))`;
+    }
+    return `DATEDIFF(${args.join(', ')})`;
+  });
+  sql = replaceFunctionCall(sql, 'DATEADD', (args) => {
+    const part = (args[0] || '').trim().toUpperCase();
+    const nExpr = args[1] || '0';
+    const dateExpr = args[2] || "''";
+    if (part === 'DAY' || part === 'DD' || part === 'D') {
+      return `date(${dateExpr}, (${nExpr}) || ' days')`;
+    }
+    if (part === 'MONTH' || part === 'MM' || part === 'M') {
+      return `date(${dateExpr}, (${nExpr}) || ' months')`;
+    }
+    if (part === 'YEAR' || part === 'YY' || part === 'YYYY') {
+      return `date(${dateExpr}, (${nExpr}) || ' years')`;
+    }
+    return `DATEADD(${args.join(', ')})`;
   });
 
   // Transform TOP N / TOP N WITH TIES
@@ -830,6 +863,16 @@ export class AssignmentRuntime {
         const stmts = splitSqlStatements(
           cleaned.replace(/^\s*GO\s*$/gim, ';').replace(/\bSET\s+DATEFORMAT\s+[A-Za-z]+\s*;?/gi, '')
         );
+
+        // When re-running a full CREATE TABLE schema script, reset studentDb first so re-submit never fails with "table already exists"
+        const isFullCreateSchema =
+          !isSelection &&
+          question.category === 'ddl' &&
+          stmts.some((s) => /^\s*CREATE\s+TABLE\b/i.test(stripSqlComments(s)));
+        if (isFullCreateSchema) {
+          this.resetStudentDb();
+        }
+
         for (const s of stmts) {
           const res = this.executeDdlStatement(s);
           if (res.warning && !warnings.includes(res.warning)) {
@@ -838,6 +881,15 @@ export class AssignmentRuntime {
         }
         const durationMs = Math.max(1, Math.round(performance.now() - start));
         const affectedRows = this.studentDb.getRowsModified();
+
+        // Check missing expected tables on full schema creation questions
+        if (question.expectedTables && question.expectedTables.length > 0 && !isSelection) {
+          const created = new Set(this.getStudentSchema().tables.map((t) => t.name.toUpperCase()));
+          const missingTables = question.expectedTables.filter((t) => !created.has(t.toUpperCase()));
+          if (missingTables.length > 0) {
+            warnings.push(`Chưa thấy các bảng trong schema: ${missingTables.join(', ')}.`);
+          }
+        }
 
         // Optional light validation for constraint/trigger questions
         if (question.expectedKeywords && question.expectedKeywords.length > 0 && !isSelection) {
