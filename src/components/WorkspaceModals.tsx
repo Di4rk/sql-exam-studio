@@ -1,14 +1,18 @@
 import { useState } from 'react';
 import {
   AlertTriangle,
+  Award,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Database,
+  Download,
+  FileArchive,
   FileCode2,
   KeyRound,
   Maximize2,
   RefreshCw,
+  ShieldAlert,
   ShieldCheck,
   Table2,
   X,
@@ -455,6 +459,173 @@ export function ConfirmSubmitExamModal({
             className="rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground hover:opacity-90"
           >
             {confirmLabel}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function DuplicateTabModal({
+  open,
+  onTakeOver,
+  onGoBack,
+}: {
+  open: boolean;
+  onTakeOver: () => void;
+  onGoBack: () => void;
+}) {
+  if (!open) return null;
+
+  return (
+    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/90 p-4 backdrop-blur-md">
+      <div className="w-full max-w-md rounded-2xl border border-rose-500/40 bg-card p-6 text-center shadow-2xl">
+        <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-xl bg-rose-500/15 text-rose-400">
+          <ShieldAlert className="h-6 w-6" />
+        </div>
+        <h2 className="text-lg font-bold">Phiên thi bị tạm dừng</h2>
+        <p className="mt-2 text-sm text-muted-foreground">
+          Phát hiện bài thi này đang được mở ở một thẻ trình duyệt khác. Chế độ Thi thử chỉ cho phép mở 1 thẻ duy nhất tại một thời điểm.
+        </p>
+        <div className="mt-5 flex flex-col gap-2">
+          <button
+            onClick={onTakeOver}
+            className="w-full rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground hover:opacity-90"
+          >
+            Tiếp tục làm bài ở thẻ này
+          </button>
+          <button
+            onClick={onGoBack}
+            className="w-full rounded-xl border px-4 py-2 text-xs font-medium text-muted-foreground hover:bg-secondary hover:text-foreground"
+          >
+            Quay về trang chi tiết đề
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function ExamSummaryModal({
+  open,
+  reason,
+  submittedCount,
+  passedCount,
+  totalQuestions,
+  score,
+  maxScore,
+  violations,
+  isExamMode,
+  onDownloadSql,
+  onDownloadZip,
+  onReview,
+  onBackDetail,
+}: {
+  open: boolean;
+  reason: 'manual' | 'timeout' | 'violations';
+  submittedCount: number;
+  passedCount: number;
+  totalQuestions: number;
+  score: number;
+  maxScore: number;
+  violations: number;
+  isExamMode: boolean;
+  onDownloadSql: () => void;
+  onDownloadZip: () => void;
+  onReview: () => void;
+  onBackDetail: () => void;
+}) {
+  if (!open) return null;
+
+  const heading =
+    reason === 'violations'
+      ? 'Bài thi đã bị khóa & tự nộp (3/3 vi phạm)'
+      : reason === 'timeout'
+      ? 'Hết giờ! Hệ thống đã tự động nộp bài'
+      : 'Đã nộp bài thi thành công';
+
+  return (
+    <div className="fixed inset-0 z-[65] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+      <div className="w-full max-w-md rounded-2xl border bg-card p-6 shadow-2xl">
+        <div className="flex flex-col items-center text-center">
+          <div
+            className={`mb-3 flex h-12 w-12 items-center justify-center rounded-xl ${
+              reason === 'violations'
+                ? 'bg-rose-500/15 text-rose-400'
+                : 'bg-emerald-500/15 text-emerald-500'
+            }`}
+          >
+            {reason === 'violations' ? (
+              <ShieldAlert className="h-6 w-6" />
+            ) : (
+              <Award className="h-6 w-6" />
+            )}
+          </div>
+          <h2 className="text-lg font-bold">{heading}</h2>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Toàn bộ bài làm đã được lưu cục bộ trên trình duyệt của bạn.
+          </p>
+        </div>
+
+        <div className="mt-5 grid grid-cols-3 gap-2.5 text-center">
+          <div className="rounded-xl border bg-background/60 p-3">
+            <div className="text-[11px] text-muted-foreground">Đã nộp</div>
+            <div className="mt-0.5 text-base font-bold">
+              {submittedCount}/{totalQuestions}
+            </div>
+          </div>
+          <div className="rounded-xl border bg-background/60 p-3">
+            <div className="text-[11px] text-muted-foreground">Đạt test</div>
+            <div className="mt-0.5 text-base font-bold text-emerald-500">
+              {passedCount}/{totalQuestions}
+            </div>
+          </div>
+          <div className="rounded-xl border bg-background/60 p-3">
+            <div className="text-[11px] text-muted-foreground">Điểm tạm tính</div>
+            <div className="mt-0.5 text-base font-bold text-primary">
+              {Number(score.toFixed(2))}/{Number(maxScore.toFixed(2))}
+            </div>
+          </div>
+        </div>
+
+        {isExamMode && (
+          <div className="mt-3 flex items-center justify-between rounded-lg border bg-secondary/40 px-3.5 py-2 text-xs">
+            <span className="text-muted-foreground">Cảnh báo Focus Monitor</span>
+            <span className={`font-mono font-semibold ${violations >= 3 ? 'text-rose-400' : violations > 0 ? 'text-amber-400' : 'text-emerald-500'}`}>
+              {violations}/3
+            </span>
+          </div>
+        )}
+
+        <div className="mt-4 flex gap-2">
+          <button
+            onClick={onDownloadSql}
+            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border bg-background px-3 py-2 text-xs font-medium hover:bg-secondary"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Tải .sql
+          </button>
+          <button
+            onClick={onDownloadZip}
+            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border bg-background px-3 py-2 text-xs font-medium hover:bg-secondary"
+          >
+            <FileArchive className="h-3.5 w-3.5" />
+            Tải .zip
+          </button>
+        </div>
+
+        <div className="mt-3 flex flex-col gap-2">
+          <button
+            onClick={onReview}
+            className="w-full rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground hover:opacity-90"
+          >
+            Xem lại bài làm
+          </button>
+          <button
+            onClick={onBackDetail}
+            className="w-full rounded-xl border px-4 py-2 text-xs font-medium text-muted-foreground hover:bg-secondary hover:text-foreground"
+          >
+            Quay về trang chi tiết
           </button>
         </div>
       </div>

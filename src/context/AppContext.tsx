@@ -17,6 +17,12 @@ interface UserProfile {
   initials: string;
 }
 
+export interface BatchSubmitItem {
+  questionId: string;
+  code: string;
+  passed?: boolean;
+}
+
 interface AppContextValue {
   theme: ThemeMode;
   toggleTheme: () => void;
@@ -31,6 +37,7 @@ interface AppContextValue {
   saveDraft: (questionId: string, code: string) => void;
   submissions: Record<string, SubmissionRecord>;
   submitQuestion: (assignmentId: string, questionId: string, code: string, passed?: boolean) => void;
+  submitQuestionsBatch: (assignmentId: string, items: BatchSubmitItem[]) => void;
   completedAssignments: Record<string, string>;
   markAssignmentCompleted: (assignmentId: string) => void;
   reopenAssignment: (assignmentId: string) => void;
@@ -49,6 +56,24 @@ function readStorage<T>(key: string, fallback: T): T {
   } catch {
     return fallback;
   }
+}
+
+function writeStorage(key: string, value: unknown): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Private browsing or quota exceeded: keep state working in memory
+  }
+}
+
+function formatNowTimestamp(): string {
+  const now = new Date();
+  const hh = String(now.getHours()).padStart(2, '0');
+  const mm = String(now.getMinutes()).padStart(2, '0');
+  const dd = String(now.getDate()).padStart(2, '0');
+  const mo = String(now.getMonth() + 1).padStart(2, '0');
+  const yyyy = now.getFullYear();
+  return `${hh}:${mm} ${dd}/${mo}/${yyyy}`;
 }
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
@@ -86,11 +111,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       root.classList.remove('dark');
       root.style.colorScheme = 'light';
     }
-    localStorage.setItem('ses_theme', JSON.stringify(theme));
+    writeStorage('ses_theme', theme);
   }, [theme]);
 
   useEffect(() => {
-    localStorage.setItem('ses_lang', JSON.stringify(lang));
+    writeStorage('ses_lang', lang);
   }, [lang]);
 
   useEffect(() => {
@@ -118,21 +143,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         code: handle.toUpperCase(),
       };
       setUser(nextUser);
-      localStorage.setItem('ses_user', JSON.stringify(nextUser));
+      writeStorage('ses_user', nextUser);
     }
     setIsAuthenticated(true);
-    localStorage.setItem('ses_auth', 'true');
+    writeStorage('ses_auth', true);
   };
 
   const logout = () => {
     setIsAuthenticated(false);
-    localStorage.setItem('ses_auth', 'false');
+    writeStorage('ses_auth', false);
   };
 
   const saveDraft = (questionId: string, code: string) => {
     setDrafts((prev) => {
       const next = { ...prev, [questionId]: code };
-      localStorage.setItem('ses_drafts_v1', JSON.stringify(next));
+      writeStorage('ses_drafts_v1', next);
       return next;
     });
   };
@@ -143,20 +168,32 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     code: string,
     passed?: boolean
   ) => {
-    const now = new Date();
-    const hh = String(now.getHours()).padStart(2, '0');
-    const mm = String(now.getMinutes()).padStart(2, '0');
-    const dd = String(now.getDate()).padStart(2, '0');
-    const mo = String(now.getMonth() + 1).padStart(2, '0');
-    const yyyy = now.getFullYear();
-    const submittedAt = `${hh}:${mm} ${dd}/${mo}/${yyyy}`;
-
+    const submittedAt = formatNowTimestamp();
     setSubmissions((prev) => {
       const next = {
         ...prev,
         [questionId]: { questionId, assignmentId, code, submittedAt, passed },
       };
-      localStorage.setItem('ses_submissions_v1', JSON.stringify(next));
+      writeStorage('ses_submissions_v1', next);
+      return next;
+    });
+  };
+
+  const submitQuestionsBatch = (assignmentId: string, items: BatchSubmitItem[]) => {
+    if (items.length === 0) return;
+    const submittedAt = formatNowTimestamp();
+    setSubmissions((prev) => {
+      const next = { ...prev };
+      for (const item of items) {
+        next[item.questionId] = {
+          questionId: item.questionId,
+          assignmentId,
+          code: item.code,
+          submittedAt,
+          passed: item.passed,
+        };
+      }
+      writeStorage('ses_submissions_v1', next);
       return next;
     });
   };
@@ -165,7 +202,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const now = new Date().toLocaleString('vi-VN');
     setCompletedAssignments((prev) => {
       const next = { ...prev, [assignmentId]: now };
-      localStorage.setItem('ses_completed_v1', JSON.stringify(next));
+      writeStorage('ses_completed_v1', next);
       return next;
     });
   };
@@ -174,7 +211,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setCompletedAssignments((prev) => {
       const next = { ...prev };
       delete next[assignmentId];
-      localStorage.setItem('ses_completed_v1', JSON.stringify(next));
+      writeStorage('ses_completed_v1', next);
       return next;
     });
   };
@@ -182,7 +219,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const updateEditorSettings = (patch: Partial<EditorSettings>) => {
     setEditorSettings((prev) => {
       const next = { ...prev, ...patch };
-      localStorage.setItem('ses_editor_settings', JSON.stringify(next));
+      writeStorage('ses_editor_settings', next);
       return next;
     });
   };
@@ -203,6 +240,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         saveDraft,
         submissions,
         submitQuestion,
+        submitQuestionsBatch,
         completedAssignments,
         markAssignmentCompleted,
         reopenAssignment,
