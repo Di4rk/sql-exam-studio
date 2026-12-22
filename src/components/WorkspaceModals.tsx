@@ -318,6 +318,12 @@ export function HelpGuidelinesModal({
                 <li>
                   <kbd className="rounded border bg-secondary px-1.5 py-0.5 font-mono">Ctrl + S</kbd> Lưu bản nháp vào trình duyệt.
                 </li>
+                <li>
+                  <kbd className="rounded border bg-secondary px-1.5 py-0.5 font-mono">Ctrl + Z</kbd> / <kbd className="rounded border bg-secondary px-1.5 py-0.5 font-mono">Ctrl + Y</kbd> Hoàn tác / làm lại thao tác chỉnh sửa (kể cả sau khi bấm Đặt lại).
+                </li>
+                <li>
+                  <kbd className="rounded border bg-secondary px-1.5 py-0.5 font-mono">Ctrl + Shift + ↑ ↓ ← →</kbd> Bôi đen nhanh theo từ hoặc theo dòng (<kbd className="rounded border bg-secondary px-1.5 py-0.5 font-mono">Ctrl + ← / →</kbd> để di chuyển theo từ).
+                </li>
               </ul>
             </div>
             <div className="rounded-xl border bg-background/50 p-4">

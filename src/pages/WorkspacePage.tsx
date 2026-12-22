@@ -125,6 +125,7 @@ export function WorkspacePage() {
   // SQL runtime & results
   const runtimeRef = useRef<AssignmentRuntime | null>(null);
   const editorRef = useRef<Parameters<OnMount>[0] | null>(null);
+  const monacoRef = useRef<Parameters<OnMount>[1] | null>(null);
   const [sqlReady, setSqlReady] = useState(false);
   const [wasmError, setWasmError] = useState<string | null>(null);
   const [result, setResult] = useState<WorkspaceResult | null>(null);
@@ -199,6 +200,19 @@ export function WorkspacePage() {
       cleanup();
       runtimeRef.current?.dispose();
       runtimeRef.current = null;
+    };
+  }, [assignment?.id]);
+
+  useEffect(() => {
+    const aid = assignment?.id;
+    if (!aid) return;
+    return () => {
+      const models = monacoRef.current?.editor.getModels() ?? [];
+      for (const m of models) {
+        if (m.uri.path.includes(`/${aid}/`)) {
+          m.dispose();
+        }
+      }
     };
   }, [assignment?.id]);
 
@@ -550,12 +564,27 @@ export function WorkspacePage() {
     );
   };
 
+  const replaceEditorContentUndoable = useCallback((nextText: string) => {
+    const editor = editorRef.current;
+    const model = editor?.getModel();
+    if (editor && model) {
+      editor.pushUndoStop();
+      editor.executeEdits('user-action', [
+        { range: model.getFullModelRange(), text: nextText, forceMoveMarkers: true },
+      ]);
+      editor.pushUndoStop();
+      editor.focus();
+    } else {
+      setLocalCode(nextText);
+    }
+  }, []);
+
   const handleResetQuestion = () => {
     if (!currentQuestion || isLocked) return;
     if (!window.confirm(t('Xóa nội dung đang soạn của câu hiện tại?', 'Reset editor content for this question?'))) {
       return;
     }
-    setLocalCode('');
+    replaceEditorContentUndoable('');
     saveDraft(currentQuestion.id, '');
     setHasUnsavedChanges(false);
     setResult(null);
@@ -620,11 +649,18 @@ export function WorkspacePage() {
 
   const handleEditorMount: OnMount = (editor, monaco) => {
     editorRef.current = editor;
+    monacoRef.current = monaco;
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => {
       handleExecuteRef.current();
     });
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
       handleManualSaveRef.current();
+    });
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.UpArrow, () => {
+      editor.trigger('keyboard', 'cursorUpSelect', null);
+    });
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.DownArrow, () => {
+      editor.trigger('keyboard', 'cursorDownSelect', null);
     });
 
     completionDispRef.current?.dispose();
@@ -1060,7 +1096,7 @@ export function WorkspacePage() {
                         {!isLocked && (
                           <button
                             onClick={() => {
-                              setLocalCode(currentQuestion.referenceSql);
+                              replaceEditorContentUndoable(currentQuestion.referenceSql);
                               saveDraft(currentQuestion.id, currentQuestion.referenceSql);
                               setHasUnsavedChanges(false);
                             }}
@@ -1384,9 +1420,11 @@ export function WorkspacePage() {
           <div className="min-h-0 flex-1">
             <Editor
               height="100%"
-              language="sql"
+              path={`${assignment.id}/${currentQuestion.id}.sql`}
+              keepCurrentModel={true}
+              defaultLanguage="sql"
               theme={theme === 'dark' ? 'vs-dark' : 'light'}
-              value={localCode}
+              defaultValue={initialQuestionCode}
               onChange={handleCodeChange}
               onMount={handleEditorMount}
               options={{
