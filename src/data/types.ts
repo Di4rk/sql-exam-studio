@@ -35,6 +35,7 @@ export interface Assignment {
   classId: string;
   title: string;
   code?: string;
+  sourceNote?: string;
   type: 'exam' | 'homework';
   durationMinutes: number;
   openTime: string;

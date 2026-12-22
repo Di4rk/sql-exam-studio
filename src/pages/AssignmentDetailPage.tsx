@@ -105,6 +105,11 @@ export function AssignmentDetailPage() {
                 <span className="rounded-full bg-primary/15 px-3 py-1 text-xs font-medium text-primary">
                   CSDL: {assignment.dbName}
                 </span>
+                {assignment.sourceNote && (
+                  <span className="rounded-full bg-sky-500/20 px-3 py-1 text-xs font-medium text-sky-400">
+                    {assignment.sourceNote}
+                  </span>
+                )}
                 {cls && (
                   <span className="rounded-full bg-secondary px-3 py-1 text-xs text-muted-foreground">
                     {cls.name}

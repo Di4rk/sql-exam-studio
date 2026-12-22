@@ -47,7 +47,7 @@ export function DashboardPage() {
 
   // Featured exams for quick exam practice
   const featuredExams = ASSIGNMENTS.filter((a) =>
-    ['basics-qlcuahang', 'prac-de-01', 'prac-de-02', 'prac-de-03'].includes(a.id)
+    ['basics-qlcuahang', 'shared-de-01', 'shared-de-02', 'prac-de-01'].includes(a.id)
   );
 
   return (
@@ -89,7 +89,7 @@ export function DashboardPage() {
               onClick={() => navigate('/student/classes')}
               className="text-xs font-medium text-primary hover:underline"
             >
-              {t('Xem tất cả 11 bộ đề →', 'View all 11 sets →')}
+              {t(`Xem tất cả ${ASSIGNMENTS.length} bộ đề →`, `View all ${ASSIGNMENTS.length} sets →`)}
             </button>
           </div>
 
@@ -105,6 +105,11 @@ export function DashboardPage() {
                   <div className="min-w-0 pr-3">
                     <div className="flex items-center gap-2">
                       <span className="truncate text-sm font-semibold">{a.title}</span>
+                      {a.sourceNote && (
+                        <span className="shrink-0 rounded-full bg-sky-500/20 px-2 py-0.5 text-[11px] font-medium text-sky-400">
+                          {a.sourceNote}
+                        </span>
+                      )}
                       <span className="shrink-0 rounded-full bg-rose-500/20 px-2 py-0.5 text-[11px] font-medium text-rose-400">
                         {t('Bài kiểm tra', 'Exam')}
                       </span>

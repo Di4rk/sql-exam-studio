@@ -59,7 +59,7 @@ export function LoginPage() {
 
           <p className="max-w-lg text-base text-muted-foreground">
             {t(
-              'Không gian luyện thi Cơ sở dữ liệu chạy hoàn toàn cục bộ trên trình duyệt với 11 bộ đề tự soạn chuẩn cấu trúc 75 phút.',
+              'Không gian luyện thi Cơ sở dữ liệu chạy hoàn toàn cục bộ trên trình duyệt với 13 bộ đề ôn tập (gồm đề tự soạn và đề sinh viên chia sẻ).',
               'Practice relational database design, constraints, triggers, and T-SQL queries locally in your browser.'
             )}
           </p>
@@ -69,16 +69,16 @@ export function LoginPage() {
               <div className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
                 {t('BỘ ĐỀ', 'PRACTICE SETS')}
               </div>
-              <div className="mt-1 text-lg font-bold">11</div>
+              <div className="mt-1 text-lg font-bold">13</div>
               <div className="text-xs text-muted-foreground">
-                {t('đề tự luyện chuẩn 75p', 'curated exam sets')}
+                {t('đề tự luyện & chia sẻ', 'curated & shared sets')}
               </div>
             </div>
             <div className="rounded-xl border bg-card/70 p-4">
               <div className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
                 {t('CÂU HỎI SQL', 'SQL EXERCISES')}
               </div>
-              <div className="mt-1 text-lg font-bold">102</div>
+              <div className="mt-1 text-lg font-bold">118</div>
               <div className="text-xs text-muted-foreground">
                 {t('DDL, CHECK, Trigger & DQL', 'DDL, CHECK, Trigger & DQL')}
               </div>
