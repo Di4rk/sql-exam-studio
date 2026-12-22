@@ -6,7 +6,7 @@ declare module 'sql.js' {
 
   export class Database {
     constructor(data?: ArrayLike<number> | Buffer | null);
-    run(sql: string): Database;
+    run(sql: string, params?: (string | number | Uint8Array | null)[]): Database;
     exec(sql: string): QueryExecResult[];
     getRowsModified(): number;
     close(): void;

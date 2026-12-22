@@ -838,6 +838,496 @@ export class AssignmentRuntime {
     return {};
   }
 
+  private extractCheckConstraint(sql: string): { tableName: string; expr: string } | null {
+    const cleaned = stripSqlComments(sql);
+    const re =
+      /\bALTER\s+TABLE\s+([A-Za-z0-9_[\]]+)\s+ADD\s+(?:CONSTRAINT\s+[A-Za-z0-9_[\]]+\s+)?CHECK\s*\(/i;
+    const match = re.exec(cleaned);
+    if (!match) return null;
+    const tableName = match[1].replace(/[\[\]]/g, '');
+    const openIdx = match.index + match[0].length - 1;
+    const closeIdx = findMatchingParen(cleaned, openIdx);
+    if (closeIdx === -1) return null;
+    const expr = cleaned.slice(openIdx + 1, closeIdx).trim();
+    return { tableName, expr };
+  }
+
+  private parseTriggerSpec(
+    sql: string
+  ): { name: string; tableName: string; events: string[]; body: string } | null {
+    const cleaned = stripSqlComments(sql).trim();
+    const match = cleaned.match(
+      /\bCREATE\s+(?:OR\s+ALTER\s+)?TRIGGER\s+([A-Za-z0-9_[\]]+)\s+ON\s+([A-Za-z0-9_[\]]+)\s+(?:FOR|AFTER|INSTEAD\s+OF)\s+([A-Za-z0-9_,\s]+?)\s+AS\b([\s\S]*)$/i
+    );
+    if (!match) return null;
+    const name = match[1].replace(/[\[\]]/g, '');
+    const tableName = match[2].replace(/[\[\]]/g, '');
+    const events = match[3]
+      .split(',')
+      .map((s) => s.trim().toUpperCase())
+      .filter(Boolean);
+    const body = match[4].trim();
+    return { name, tableName, events, body };
+  }
+
+  private validateDdlQuestion(
+    assignment: Assignment,
+    question: Question,
+    rawSql: string,
+    durationMs: number,
+    affectedRows: number,
+    warnings: string[]
+  ): WorkspaceResult {
+    const warning = warnings.join(' ') || undefined;
+
+    if (question.expectedTables && question.expectedTables.length > 0) {
+      const schema = this.getStudentSchema();
+      const studentTableMap = new Map(schema.tables.map((t) => [t.name.toUpperCase(), t]));
+      const errors: string[] = [];
+
+      for (const expectedTblName of question.expectedTables) {
+        const spec = assignment.tables.find(
+          (t) => t.name.toUpperCase() === expectedTblName.toUpperCase()
+        );
+        const studentTbl = studentTableMap.get(expectedTblName.toUpperCase());
+        if (!studentTbl) {
+          errors.push(`Thiếu bảng ${expectedTblName}`);
+          continue;
+        }
+        if (!spec) continue;
+
+        const studentCols = new Set(studentTbl.columns.map((c) => c.name.toUpperCase()));
+        const missingCols = spec.columns
+          .filter((c) => !studentCols.has(c.name.toUpperCase()))
+          .map((c) => c.name);
+        if (missingCols.length > 0) {
+          errors.push(`Bảng ${spec.name} thiếu cột: ${missingCols.join(', ')}`);
+        }
+
+        const expectedPks = spec.columns
+          .filter((c) => c.pk)
+          .map((c) => c.name.toUpperCase())
+          .sort();
+        const studentPks = studentTbl.columns
+          .filter((c) => c.pk)
+          .map((c) => c.name.toUpperCase())
+          .sort();
+        if (
+          expectedPks.length !== studentPks.length ||
+          expectedPks.some((pk, idx) => pk !== studentPks[idx])
+        ) {
+          const prettyExp = spec.columns.filter((c) => c.pk).map((c) => c.name).join(', ');
+          const prettyAct = studentTbl.columns.filter((c) => c.pk).map((c) => c.name).join(', ') || 'không có';
+          errors.push(`Bảng ${spec.name} sai/thiếu khóa chính (cần: ${prettyExp}; hiện tại: ${prettyAct})`);
+        }
+
+        const fkRes = this.studentDb.exec(`PRAGMA foreign_key_list("${studentTbl.name}");`);
+        const studentFks = (fkRes[0]?.values ?? []).map((row) => ({
+          from: String(row[3]).toUpperCase(),
+          table: String(row[2]).toUpperCase(),
+        }));
+        for (const col of spec.columns) {
+          if (!col.fk) continue;
+          const refTable = col.fk.split('(')[0].trim().toUpperCase();
+          const hasFk = studentFks.some(
+            (fk) => fk.from === col.name.toUpperCase() && fk.table === refTable
+          );
+          if (!hasFk) {
+            errors.push(`Bảng ${spec.name} thiếu khóa ngoại ${col.name} -> ${col.fk}`);
+          }
+        }
+      }
+
+      if (errors.length > 0) {
+        return {
+          status: 'test_fail',
+          durationMs,
+          isSelection: false,
+          affectedRows,
+          message: 'Test thất bại',
+          detail: errors.join(' | '),
+          warning,
+        };
+      }
+
+      return {
+        status: 'test_success',
+        durationMs,
+        isSelection: false,
+        affectedRows,
+        message: 'Test thành công',
+        detail: 'Lược đồ đã đủ bảng, cột, khóa chính và khóa ngoại theo đặc tả.',
+        warning,
+      };
+    }
+
+    // ALTER TABLE DDL questions (ADD / ALTER COLUMN / DROP COLUMN)
+    if (question.expectedKeywords && question.expectedKeywords.length > 0) {
+      const upper = stripSqlComments(rawSql).toUpperCase().replace(/\s+/g, ' ');
+      const missing = question.expectedKeywords.filter(
+        (kw) => !upper.includes(kw.toUpperCase().replace(/\s+/g, ' '))
+      );
+      if (missing.length > 0) {
+        return {
+          status: 'test_fail',
+          durationMs,
+          isSelection: false,
+          affectedRows,
+          message: 'Test thất bại',
+          detail: `Thiếu thành phần bắt buộc trong câu lệnh DDL: ${missing.join(', ')}.`,
+          warning,
+        };
+      }
+    }
+
+    return {
+      status: 'test_success',
+      durationMs,
+      isSelection: false,
+      affectedRows,
+      message: 'Test thành công',
+      detail: 'Câu lệnh DDL hợp lệ. Mở "Xem lược đồ của bạn" để xem cấu trúc vừa cập nhật.',
+      warning,
+    };
+  }
+
+  private validateCheckQuestion(
+    assignment: Assignment,
+    question: Question,
+    rawSql: string,
+    durationMs: number,
+    affectedRows: number,
+    warnings: string[]
+  ): WorkspaceResult {
+    const warning = warnings.join(' ') || undefined;
+    const refCheck = this.extractCheckConstraint(question.referenceSql);
+    const userCheck = this.extractCheckConstraint(rawSql);
+
+    if (!userCheck) {
+      return {
+        status: 'test_fail',
+        durationMs,
+        isSelection: false,
+        affectedRows,
+        message: 'Test thất bại',
+        detail: 'Chưa thấy cú pháp ALTER TABLE <Bảng> ADD [CONSTRAINT <Tên>] CHECK (<điều kiện>).',
+        warning,
+      };
+    }
+
+    if (!refCheck) {
+      return {
+        status: 'exec_success',
+        durationMs,
+        isSelection: false,
+        affectedRows,
+        message: 'Thực thi thành công',
+        detail: 'Đã thêm ràng buộc CHECK vào lược đồ thực hành.',
+        warning,
+      };
+    }
+
+    if (userCheck.tableName.toUpperCase() !== refCheck.tableName.toUpperCase()) {
+      return {
+        status: 'test_fail',
+        durationMs,
+        isSelection: false,
+        affectedRows,
+        message: 'Test thất bại',
+        detail: `Ràng buộc cần đặt trên bảng ${refCheck.tableName}, bạn đang đặt trên bảng ${userCheck.tableName}.`,
+        warning,
+      };
+    }
+
+    const fold = assignment.allowDiacriticFold ?? true;
+    const userExpr = transpileTSql(userCheck.expr, { foldDiacritics: fold });
+    const refExpr = transpileTSql(refCheck.expr, { foldDiacritics: fold });
+
+    let probeDb: Database | null = null;
+    try {
+      probeDb = new this.SQL.Database();
+      probeDb.run('PRAGMA foreign_keys = OFF;');
+      probeDb.run(assignment.setupDdl);
+      probeDb.run(assignment.seedSql);
+
+      // Verify both expressions execute cleanly on seeded rows first
+      try {
+        probeDb.exec(`SELECT CASE WHEN (${userExpr}) = 0 THEN 0 ELSE 1 END FROM "${refCheck.tableName}";`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return {
+          status: 'test_fail',
+          durationMs,
+          isSelection: false,
+          affectedRows,
+          message: 'Test thất bại',
+          detail: `Lỗi trong biểu thức CHECK: ${msg}`,
+          errorTip: mapSqlError(msg),
+          warning,
+        };
+      }
+
+      const infoRes = probeDb.exec(`PRAGMA table_info("${refCheck.tableName}");`);
+      const colInfo = (infoRes[0]?.values ?? []).map((row) => ({
+        name: String(row[1]),
+        type: String(row[2] || 'TEXT').toUpperCase(),
+        pk: Number(row[5]) > 0,
+      }));
+      const pkCols = colInfo.filter((c) => c.pk).map((c) => c.name);
+      const baseRes = probeDb.exec(`SELECT * FROM "${refCheck.tableName}" LIMIT 1;`);
+      const baseRow: Record<string, string | number | null> = {};
+      if (baseRes[0] && baseRes[0].values[0]) {
+        baseRes[0].columns.forEach((colName, idx) => {
+          const val = baseRes[0].values[0][idx];
+          baseRow[colName] = val === undefined ? null : (val as string | number | null);
+        });
+      }
+
+      const upperRefExpr = refExpr.toUpperCase();
+      const referencedCols = colInfo.filter((c) =>
+        new RegExp(`\\b${c.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(upperRefExpr)
+      );
+
+      // Extract numeric & string literals from reference expression for boundary probes
+      const numericLiterals = Array.from(
+        new Set(
+          (refExpr.match(/(?<!['\w])\d+(?:\.\d+)?(?!['\w])/g) ?? [])
+            .map((s) => Number(s))
+            .filter((n) => Number.isFinite(n))
+        )
+      );
+      const stringLiterals = Array.from(
+        new Set(
+          Array.from(refExpr.matchAll(/'((?:''|[^'])*)'/g)).map((m) => m[1].replace(/''/g, "'"))
+        )
+      );
+
+      const probeRows: Record<string, string | number | null>[] = [];
+      let synthIdx = 0;
+      const pushProbe = (patch: Record<string, string | number | null>) => {
+        synthIdx++;
+        const row: Record<string, string | number | null> = { ...baseRow, ...patch };
+        for (const pk of pkCols) {
+          const info = colInfo.find((c) => c.name === pk);
+          row[pk] =
+            info && /INT|REAL|NUM|FLOAT|DOUBLE/.test(info.type)
+              ? 900000 + synthIdx
+              : `PRB${String(synthIdx).padStart(4, '0')}`;
+        }
+        probeRows.push(row);
+      };
+
+      const numericCols = referencedCols.filter((c) => /REAL|INT|NUM|FLOAT|DOUBLE/.test(c.type));
+      const textCols = referencedCols.filter((c) => !/REAL|INT|NUM|FLOAT|DOUBLE/.test(c.type));
+      const dateCols = textCols.filter((c) => /NGAY|DATE/i.test(c.name));
+
+      const numCandidates = Array.from(
+        new Set([
+          -1,
+          0,
+          1,
+          ...numericLiterals.flatMap((n) => [n - 1, n, n + 1]),
+        ])
+      );
+      const strCandidates = Array.from(
+        new Set([
+          null,
+          '',
+          '__khac__',
+          'khong_co_ky_tu',
+          'user@example.com',
+          '1234567890',
+          '0912345678',
+          '0312345678',
+          '0812345678',
+          ...stringLiterals,
+        ])
+      );
+
+      // Single-column probes
+      for (const nc of numericCols) {
+        for (const v of numCandidates) {
+          pushProbe({ [nc.name]: v });
+        }
+      }
+      for (const tc of textCols) {
+        for (const v of strCandidates) {
+          pushProbe({ [tc.name]: v });
+        }
+      }
+
+      // Cross-column probes (catches Deluxe AND Gia > 500000 vs Deluxe <> OR Gia > 500000)
+      if (textCols.length > 0 && numericCols.length > 0) {
+        for (const tc of textCols) {
+          for (const sv of [null, '', '__khac__', ...stringLiterals]) {
+            for (const nc of numericCols) {
+              for (const nv of numCandidates) {
+                pushProbe({ [tc.name]: sv, [nc.name]: nv });
+              }
+            }
+          }
+        }
+      }
+
+      // Date pair probes (catches < vs <= vs > bugs on NgayBatDau/NgayKetThuc, NgayDK/NgaySinh)
+      if (dateCols.length >= 2) {
+        const d1 = dateCols[0].name;
+        const d2 = dateCols[1].name;
+        pushProbe({ [d1]: '2025-01-01', [d2]: '2025-01-10' });
+        pushProbe({ [d1]: '2025-01-10', [d2]: '2025-01-10' });
+        pushProbe({ [d1]: '2025-01-20', [d2]: '2025-01-10' });
+      }
+
+      if (probeRows.length > 0 && colInfo.length > 0) {
+        const allCols = colInfo.map((c) => c.name);
+        const placeholders = allCols.map(() => '?').join(', ');
+        const quotedCols = allCols.map((c) => `"${c}"`).join(', ');
+        const insertSql = `INSERT INTO "${refCheck.tableName}" (${quotedCols}) VALUES (${placeholders});`;
+        for (const r of probeRows) {
+          probeDb.run(
+            insertSql,
+            allCols.map((c) => (r[c] === undefined ? null : r[c]))
+          );
+        }
+      }
+
+      const diffRes = probeDb.exec(
+        `SELECT COUNT(*) FROM "${refCheck.tableName}" WHERE (CASE WHEN (${userExpr}) = 0 THEN 0 ELSE 1 END) <> (CASE WHEN (${refExpr}) = 0 THEN 0 ELSE 1 END);`
+      );
+      const mismatchCount = Number(diffRes[0]?.values[0]?.[0] ?? 0);
+
+      if (mismatchCount > 0) {
+        return {
+          status: 'test_fail',
+          durationMs,
+          isSelection: false,
+          affectedRows,
+          message: 'Test thất bại',
+          detail: `Biểu thức CHECK chưa khớp logic đề bài (lệch ở ${mismatchCount} ca kiểm thử). Kiểm tra lại điều kiện AND/OR, dấu >, >=, LIKE hoặc trường hợp NULL/rỗng.`,
+          warning,
+        };
+      }
+
+      return {
+        status: 'test_success',
+        durationMs,
+        isSelection: false,
+        affectedRows,
+        message: 'Test thành công',
+        detail: `Ràng buộc CHECK khớp logic trên toàn bộ dữ liệu mẫu và ${probeRows.length} ca kiểm thử biên.`,
+        warning,
+      };
+    } finally {
+      probeDb?.close();
+    }
+  }
+
+  private validateTriggerQuestion(
+    question: Question,
+    rawSql: string,
+    durationMs: number,
+    affectedRows: number,
+    warnings: string[]
+  ): WorkspaceResult {
+    const warning = warnings.join(' ') || undefined;
+    const refTrig = this.parseTriggerSpec(question.referenceSql);
+    const userTrig = this.parseTriggerSpec(rawSql);
+
+    if (!userTrig) {
+      return {
+        status: 'test_fail',
+        durationMs,
+        isSelection: false,
+        affectedRows,
+        message: 'Test thất bại',
+        detail: 'Chưa thấy cú pháp CREATE TRIGGER <Tên> ON <Bảng> FOR/AFTER INSERT, UPDATE AS ...',
+        warning,
+      };
+    }
+
+    if (!refTrig) {
+      return {
+        status: 'exec_success',
+        durationMs,
+        isSelection: false,
+        affectedRows,
+        message: 'Thực thi thành công',
+        detail: 'Đã lưu Trigger vào lược đồ thực hành.',
+        warning,
+      };
+    }
+
+    const errors: string[] = [];
+    if (userTrig.tableName.toUpperCase() !== refTrig.tableName.toUpperCase()) {
+      errors.push(`Trigger phải gắn ON ${refTrig.tableName} (hiện tại: ON ${userTrig.tableName})`);
+    }
+
+    const missingEvents = refTrig.events.filter((ev) => !userTrig.events.includes(ev));
+    if (missingEvents.length > 0) {
+      errors.push(`Thiếu sự kiện kích hoạt: ${missingEvents.join(', ')}`);
+    }
+
+    const refBodyUpper = refTrig.body.toUpperCase();
+    const userBodyUpper = userTrig.body.toUpperCase();
+
+    if (/\bINSERTED\b/.test(refBodyUpper) && !/\bINSERTED\b/.test(userBodyUpper)) {
+      errors.push('Thiếu kiểm tra trên bảng ảo inserted');
+    }
+    if (/\bROLLBACK\b/.test(refBodyUpper) && !/\bROLLBACK\b/.test(userBodyUpper)) {
+      errors.push('Thiếu lệnh ROLLBACK (hoặc ROLLBACK TRANSACTION) để hủy giao dịch sai');
+    }
+    if (
+      /\b(RAISERROR|THROW)\b/.test(refBodyUpper) &&
+      !/\b(RAISERROR|THROW|PRINT)\b/.test(userBodyUpper)
+    ) {
+      errors.push('Thiếu thông báo lỗi (RAISERROR / THROW / PRINT)');
+    }
+
+    // Ensure related joined tables from reference body are also referenced
+    const joinedTables = Array.from(
+      new Set(
+        Array.from(refBodyUpper.matchAll(/\bJOIN\s+([A-Z0-9_]+)\b/g)).map((m) => m[1])
+      )
+    );
+    for (const jt of joinedTables) {
+      if (!new RegExp(`\\b${jt}\\b`).test(userBodyUpper)) {
+        errors.push(`Thiếu đối chiếu với bảng ${jt}`);
+      }
+    }
+
+    if (question.expectedKeywords && question.expectedKeywords.length > 0) {
+      const upperAll = stripSqlComments(rawSql).toUpperCase();
+      const missingKw = question.expectedKeywords.filter(
+        (kw) => !upperAll.includes(kw.toUpperCase())
+      );
+      if (missingKw.length > 0) {
+        errors.push(`Thiếu thuộc tính/từ khóa quan trọng: ${missingKw.join(', ')}`);
+      }
+    }
+
+    if (errors.length > 0) {
+      return {
+        status: 'test_fail',
+        durationMs,
+        isSelection: false,
+        affectedRows,
+        message: 'Test thất bại',
+        detail: errors.join(' | '),
+        warning,
+      };
+    }
+
+    return {
+      status: 'test_success',
+      durationMs,
+      isSelection: false,
+      affectedRows,
+      message: 'Test thành công',
+      detail: 'Cấu trúc Trigger hợp lệ: đúng bảng, đúng sự kiện, kiểm tra đủ bảng/cột liên quan và có hủy giao dịch.',
+      warning,
+    };
+  }
+
   runCode(
     assignment: Assignment,
     question: Question,
@@ -882,41 +1372,25 @@ export class AssignmentRuntime {
         const durationMs = Math.max(1, Math.round(performance.now() - start));
         const affectedRows = this.studentDb.getRowsModified();
 
-        // Check missing expected tables on full schema creation questions
-        if (question.expectedTables && question.expectedTables.length > 0 && !isSelection) {
-          const created = new Set(this.getStudentSchema().tables.map((t) => t.name.toUpperCase()));
-          const missingTables = question.expectedTables.filter((t) => !created.has(t.toUpperCase()));
-          if (missingTables.length > 0) {
-            warnings.push(`Chưa thấy các bảng trong schema: ${missingTables.join(', ')}.`);
-          }
+        if (isSelection) {
+          return {
+            status: 'exec_success',
+            durationMs,
+            isSelection,
+            affectedRows,
+            message: 'Thực thi thành công',
+            detail: 'Đoạn mã DDL/ràng buộc được chọn đã chạy thành công trên schema thực hành.',
+            warning: warnings.join(' ') || undefined,
+          };
         }
 
-        // Optional light validation for constraint/trigger questions
-        if (question.expectedKeywords && question.expectedKeywords.length > 0 && !isSelection) {
-          const upper = cleaned.toUpperCase();
-          const missing = question.expectedKeywords.filter((kw) => !upper.includes(kw.toUpperCase()));
-          if (missing.length > 0) {
-            return {
-              status: 'exec_success',
-              durationMs,
-              isSelection,
-              affectedRows,
-              message: 'Thực thi thành công',
-              detail: `Câu lệnh DDL/ràng buộc đã chạy thành công trên schema của bạn. Gợi ý kiểm tra thêm từ khóa: ${missing.join(', ')}.`,
-              warning: warnings.join(' '),
-            };
-          }
+        if (question.category === 'ddl') {
+          return this.validateDdlQuestion(assignment, question, cleaned, durationMs, affectedRows, warnings);
         }
-
-        return {
-          status: 'exec_success',
-          durationMs,
-          isSelection,
-          affectedRows,
-          message: 'Thực thi thành công',
-          detail: 'Truy vấn DDL/ràng buộc của bạn đã được thực thi thành công. Mở "Xem lược đồ của bạn" để kiểm tra.',
-          warning: warnings.join(' ') || undefined,
-        };
+        if (question.category === 'constraint') {
+          return this.validateCheckQuestion(assignment, question, cleaned, durationMs, affectedRows, warnings);
+        }
+        return this.validateTriggerQuestion(question, cleaned, durationMs, affectedRows, warnings);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         return {
