@@ -1,12 +1,18 @@
 import { BASICS_ASSIGNMENT, BASICS_CLASS } from './basicsExam';
+import { COMMUNITY_SHARED_CLASS, COMMUNITY_SHARED_EXAMS } from './communitySharedExams';
 import { PRACTICE_CLASS, PRACTICE_EXAMS_1_TO_5 } from './practiceExams1to5';
 import { PRACTICE_EXAMS_6_TO_10 } from './practiceExams6to10';
 import type { Assignment, ClassItem } from './types';
 
-export const CLASSES: ClassItem[] = [BASICS_CLASS, PRACTICE_CLASS];
+export const CLASSES: ClassItem[] = [
+  BASICS_CLASS,
+  COMMUNITY_SHARED_CLASS,
+  PRACTICE_CLASS,
+];
 
 export const ASSIGNMENTS: Assignment[] = [
   BASICS_ASSIGNMENT,
+  ...COMMUNITY_SHARED_EXAMS,
   ...PRACTICE_EXAMS_1_TO_5,
   ...PRACTICE_EXAMS_6_TO_10,
 ];

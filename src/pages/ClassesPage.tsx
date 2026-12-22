@@ -10,6 +10,7 @@ export function ClassesPage() {
   const navigate = useNavigate();
   const [expanded, setExpanded] = useState<Record<string, boolean>>({
     'cls-sql-basics': true,
+    'cls-community-shared': true,
     'cls-sql-practice-10': true,
   });
 
@@ -78,6 +79,11 @@ export function ClassesPage() {
                                   ? t('Bài kiểm tra', 'Exam')
                                   : t('Bài tập về nhà', 'Homework')}
                               </span>
+                              {a.sourceNote && (
+                                <span className="rounded-full bg-sky-500/20 px-2.5 py-0.5 text-[11px] font-medium text-sky-400">
+                                  {a.sourceNote}
+                                </span>
+                              )}
                               {isDone && (
                                 <span className="rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-medium text-emerald-400">
                                   {t('Đã hoàn thành', 'Completed')}

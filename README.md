@@ -18,12 +18,11 @@ Dự án được xây dựng để phục vụ việc tự học và luyện gi
   6. Truy vấn lồng nhau với `TOP N WITH TIES` và tìm giá trị cực trị.
   7. Phép chia quan hệ bằng `NOT EXISTS ... NOT EXISTS`.
 
-## Bộ đề tự luyện (11 bộ đề)
-
-Toàn bộ lược đồ, dữ liệu mẫu và câu hỏi đều được biên soạn mới 100% cho mục đích học tập:
+## Bộ đề ôn luyện (13 bộ đề, 118 câu)
 
 1. **Bài tập nền tảng T-SQL (`QLCUAHANG`)**: 12 câu đi từ `CREATE TABLE`, `ALTER TABLE` (`ADD`/`ALTER COLUMN`/`DROP COLUMN`), `CHECK`, `TRIGGER`, `UPDATE` đến truy vấn cơ bản và phép chia.
-2. **Bộ 10 đề thi thử 75 phút**: mỗi đề gồm 6 quan hệ và 9 câu hỏi chuẩn cấu trúc đề thực hành trên các miền bài toán thực tế (`QLTHUVIEN`, `QLBENHVIEN`, `QLRAPPHIM`, `QLCHUYENBAY`, `QLGYM`, `QLNHAHANG`, `QLKHOAHOC`, `QLGIAOHANG`, `QLCONCERT`, `QLXEMAY`).
+2. **Đề thi thử do sinh viên chia sẻ (2 đề)**: gắn nhãn `Sinh viên chia sẻ` trên giao diện gồm `Đề Chia Sẻ 01` (`QLRESORT`, 90 phút, 9 câu) và `Đề Chia Sẻ 02` (`QLBenCang`, 60 phút, 7 câu) kèm dữ liệu mẫu biên soạn mới để chạy kiểm thử tự động.
+3. **Bộ 10 đề thi thử 75 phút**: mỗi đề gồm 6 quan hệ và 9 câu hỏi chuẩn cấu trúc đề thực hành trên các miền bài toán thực tế (`QLTHUVIEN`, `QLBENHVIEN`, `QLRAPPHIM`, `QLCHUYENBAY`, `QLGYM`, `QLNHAHANG`, `QLKHOAHOC`, `QLGIAOHANG`, `QLCONCERT`, `QLXEMAY`).
 
 ## Chế độ học tập và phím tắt
 
