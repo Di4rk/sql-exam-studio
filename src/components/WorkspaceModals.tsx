@@ -330,6 +330,7 @@ export function HelpGuidelinesModal({
               <div className="font-semibold">Quy tắc thực hành & nộp bài</div>
               <ul className="mt-2 space-y-1.5 text-xs text-muted-foreground">
                 <li>• Không dùng <code>CREATE / USE / DROP DATABASE</code> (mỗi đề đã cô lập CSDL riêng).</li>
+                <li>• Không sử dụng CTE (<code>WITH ... AS</code>); hãy dùng truy vấn lồng (subquery), <code>TOP ... WITH TIES</code> hoặc <code>NOT EXISTS</code>.</li>
                 <li>• Tên cột SELECT phân biệt chữ hoa/thường theo yêu cầu đề.</li>
                 <li>• Nếu sửa câu đã nộp, hãy bấm <strong>Nộp lại</strong> để lưu bản mới.</li>
               </ul>
