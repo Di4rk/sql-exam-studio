@@ -758,7 +758,7 @@ export class AssignmentRuntime {
     return db;
   }
 
-  private executeDdlStatement(stmt: string): { warning?: string } {
+  private executeDdlStatement(stmt: string, assignment?: Assignment): { warning?: string } {
     const trimmed = stmt.trim();
     const effective = stripSqlComments(trimmed).trim();
     if (!effective) return {};
@@ -807,10 +807,47 @@ export class AssignmentRuntime {
       const cname = (addConstraintMatch[2] || `CK_${tbl}_${Date.now()}`).replace(/[\[\]]/g, '');
       const ctype = addConstraintMatch[3].toUpperCase().replace(/\s+/g, ' ') as SchemaConstraintMeta['type'];
       const detail = addConstraintMatch[4].trim();
-      const list = this.virtualConstraints.get(tbl) ?? [];
+      const list = (this.virtualConstraints.get(tbl) ?? []).filter(
+        (c) =>
+          c.name.toUpperCase() !== cname.toUpperCase() &&
+          !(c.type === ctype && c.detail.toUpperCase() === detail.toUpperCase())
+      );
       list.push({ name: cname, type: ctype, detail });
       this.virtualConstraints.set(tbl, list);
       return {};
+    }
+
+    // Seed studentDb from assignment schema if jumping straight to ALTER TABLE before running CREATE TABLE
+    const alterTableMatch = effective.match(/^\s*ALTER\s+TABLE\s+([A-Za-z0-9_[\]]+)\b/i);
+    if (alterTableMatch && assignment) {
+      const existing = this.studentDb.exec(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';"
+      );
+      const count = existing[0]?.values.length ?? 0;
+      if (count === 0) {
+        this.studentDb.run(assignment.setupDdl);
+      }
+    }
+
+    // Handle ALTER TABLE ... ADD [COLUMN] <col> <type> idempotently
+    const addColMatch = effective.match(
+      /^\s*ALTER\s+TABLE\s+([A-Za-z0-9_[\]]+)\s+ADD\s+(?:COLUMN\s+)?([A-Za-z0-9_[\]]+)\s+(.+)$/i
+    );
+    if (addColMatch) {
+      const tbl = addColMatch[1].replace(/[\[\]]/g, '');
+      const col = addColMatch[2].replace(/[\[\]]/g, '');
+      const colType = addColMatch[3].trim();
+      const tblUpper = tbl.toUpperCase();
+      const colUpper = col.toUpperCase();
+      const infoRes = this.studentDb.exec(`PRAGMA table_info("${tbl}");`);
+      const alreadyExists = (infoRes[0]?.values ?? []).some(
+        (row) => String(row[1]).toUpperCase() === colUpper
+      );
+      if (alreadyExists) {
+        this.droppedColumns.get(tblUpper)?.delete(colUpper);
+        this.alteredColumnTypes.set(`${tblUpper}.${colUpper}`, colType);
+        return {};
+      }
     }
 
     // Handle ALTER TABLE ... DROP COLUMN ... (in case SQLite older syntax fails or succeeds)
@@ -1361,10 +1398,25 @@ export class AssignmentRuntime {
           stmts.some((s) => /^\s*CREATE\s+TABLE\b/i.test(stripSqlComments(s)));
         if (isFullCreateSchema) {
           this.resetStudentDb();
+        } else if (isSelection) {
+          const createdTables: string[] = [];
+          for (const s of stmts) {
+            const m = stripSqlComments(s).match(/^\s*CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z0-9_[\]]+)/i);
+            if (m) {
+              createdTables.push(m[1].replace(/[\[\]]/g, ''));
+            }
+          }
+          if (createdTables.length > 0) {
+            this.studentDb.run('PRAGMA foreign_keys = OFF;');
+            for (const tbl of [...createdTables].reverse()) {
+              this.studentDb.run(`DROP TABLE IF EXISTS "${tbl}";`);
+            }
+            this.studentDb.run('PRAGMA foreign_keys = ON;');
+          }
         }
 
         for (const s of stmts) {
-          const res = this.executeDdlStatement(s);
+          const res = this.executeDdlStatement(s, assignment);
           if (res.warning && !warnings.includes(res.warning)) {
             warnings.push(res.warning);
           }

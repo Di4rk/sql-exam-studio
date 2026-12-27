@@ -26,11 +26,15 @@ try {
     try {
       for (const q of a.questions) {
         totalChecked++;
-        const res = rt.runCode(a, q, q.referenceSql, false);
-        if (res.status !== 'test_success') {
+        const res1 = rt.runCode(a, q, q.referenceSql, false);
+        const res2 = rt.runCode(a, q, q.referenceSql, false);
+        if (res1.status !== 'test_success') {
           failures++;
-          console.error(`[FAIL-${q.category.toUpperCase()}] ${a.code || a.id} | ${q.title}: ${res.status} — ${res.detail}`);
-        } else if (q.category === 'dql' && (!res.rows || res.rows.length === 0)) {
+          console.error(`[FAIL-${q.category.toUpperCase()}-RUN1] ${a.code || a.id} | ${q.title}: ${res1.status} — ${res1.detail}`);
+        } else if (res2.status !== 'test_success') {
+          failures++;
+          console.error(`[FAIL-${q.category.toUpperCase()}-RUN2] ${a.code || a.id} | ${q.title}: ${res2.status} — ${res2.detail}`);
+        } else if (q.category === 'dql' && (!res1.rows || res1.rows.length === 0)) {
           failures++;
           console.error(`[EMPTY-DQL] ${a.code || a.id} | ${q.title}`);
         }
@@ -114,6 +118,22 @@ try {
     } finally {
       rt.dispose();
     }
+  }
+
+  // Idempotency test: jump straight to Q2 ALTER TABLE ADD without running Q1 CREATE TABLE first
+  const freshRt = new AssignmentRuntime(SQL);
+  try {
+    const q2 = qlcuahang.questions.find((q) => q.id === 'b01-q2');
+    const r1 = freshRt.runCode(qlcuahang, q2, q2.referenceSql, false);
+    const r2 = freshRt.runCode(qlcuahang, q2, q2.referenceSql, false);
+    if (r1.status === 'test_success' && r2.status === 'test_success') {
+      console.log('[PASS] Fresh runtime ALTER TABLE ADD (Q2) idempotent 2x');
+    } else {
+      failures++;
+      console.error(`[FAIL] Fresh runtime Q2: run1=${r1.status} (${r1.detail}), run2=${r2.status} (${r2.detail})`);
+    }
+  } finally {
+    freshRt.dispose();
   }
 
   console.log(`Negative checks: ${negCaught}/${negTests.length} mistakes caught`);
