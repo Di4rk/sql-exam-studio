@@ -339,24 +339,22 @@ WHERE YEAR(DP.NgayDat) = 2025
         prompt: 'Trong các dịch vụ có tổng số lượng sử dụng nhiều nhất trong quý I năm 2025, tìm những dịch vụ được sử dụng trong các đơn đặt phòng có tổng chi phí dịch vụ cao nhất (xét trên toàn bộ các đơn đặt phòng). Thông tin hiển thị: MaDV, TenDV, MaDatPhong, TongTienDichVu (tổng tiền của dịch vụ trong đơn đặt phòng tương ứng).',
         points: 1.25,
         category: 'dql',
-        referenceSql: `WITH DV_MaxQ1 AS (
+        referenceSql: `SELECT DM.MaDV, DM.TenDV, DP.MaDatPhong, SUM(CT.ThanhTien) AS TongTienDichVu
+FROM (
   SELECT TOP 1 WITH TIES DV.MaDV, DV.TenDV
   FROM DICHVU DV
   JOIN CTDICHVU CT ON DV.MaDV = CT.MaDV
   WHERE YEAR(CT.NgaySuDung) = 2025 AND DATEPART(QUARTER, CT.NgaySuDung) = 1
   GROUP BY DV.MaDV, DV.TenDV
   ORDER BY SUM(CT.SoLuong) DESC
-),
-DP_MaxDV AS (
+) AS DM
+JOIN CTDICHVU CT ON DM.MaDV = CT.MaDV
+JOIN (
   SELECT TOP 1 WITH TIES MaDatPhong, SUM(ThanhTien) AS TongChiPhiDV
   FROM CTDICHVU
   GROUP BY MaDatPhong
   ORDER BY SUM(ThanhTien) DESC
-)
-SELECT DM.MaDV, DM.TenDV, DP.MaDatPhong, SUM(CT.ThanhTien) AS TongTienDichVu
-FROM DV_MaxQ1 DM
-JOIN CTDICHVU CT ON DM.MaDV = CT.MaDV
-JOIN DP_MaxDV DP ON CT.MaDatPhong = DP.MaDatPhong
+) AS DP ON CT.MaDatPhong = DP.MaDatPhong
 GROUP BY DM.MaDV, DM.TenDV, DP.MaDatPhong;`,
       },
       {
@@ -366,19 +364,18 @@ GROUP BY DM.MaDV, DM.TenDV, DP.MaDatPhong;`,
         prompt: 'Liệt kê các dịch vụ (MaDV, TenDV) không bao gồm dịch vụ có tên là “Khu vui chơi”, đã được sử dụng bởi cả 3 khách hàng có tổng chi phí dịch vụ cao nhất trong các đơn đặt phòng có trạng thái “Đã xác nhận”.',
         points: 1.25,
         category: 'dql',
-        referenceSql: `WITH Top3KH AS (
-  SELECT TOP 3 DP.MaKH
-  FROM DATPHONG DP
-  JOIN CTDICHVU CT ON DP.MaDatPhong = CT.MaDatPhong
-  WHERE DP.TrangThai = 'Da xac nhan'
-  GROUP BY DP.MaKH
-  ORDER BY SUM(CT.ThanhTien) DESC
-)
-SELECT DV.MaDV, DV.TenDV
+        referenceSql: `SELECT DV.MaDV, DV.TenDV
 FROM DICHVU DV
 WHERE DV.TenDV <> 'Khu vui choi'
   AND NOT EXISTS (
-    SELECT * FROM Top3KH K
+    SELECT * FROM (
+      SELECT TOP 3 DP.MaKH
+      FROM DATPHONG DP
+      JOIN CTDICHVU CT ON DP.MaDatPhong = CT.MaDatPhong
+      WHERE DP.TrangThai = 'Da xac nhan'
+      GROUP BY DP.MaKH
+      ORDER BY SUM(CT.ThanhTien) DESC
+    ) AS K
     WHERE NOT EXISTS (
       SELECT * FROM DATPHONG DP
       JOIN CTDICHVU CT ON DP.MaDatPhong = CT.MaDatPhong

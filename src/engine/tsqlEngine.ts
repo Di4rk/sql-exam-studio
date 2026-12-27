@@ -1595,6 +1595,26 @@ export class AssignmentRuntime {
       };
     }
 
+    if (
+      /\bWITH\s+(?:RECURSIVE\s+)?(?:"[^"]+"|\[[^\]]+\]|[A-Za-z_][A-Za-z0-9_]*)\s*(?:\([^)]*\))?\s+AS\s*\(/i.test(
+        stripSqlComments(cleaned)
+      )
+    ) {
+      return {
+        status: 'exec_error',
+        durationMs: 0,
+        isSelection,
+        message: 'Cú pháp CTE (WITH ... AS) không được phép sử dụng',
+        detail:
+          'Bài thi không cho phép dùng CTE (WITH ... AS). Hãy viết lại bằng truy vấn lồng (subquery), bảng dẫn xuất FROM (SELECT ...), GROUP BY/HAVING, TOP ... WITH TIES hoặc NOT EXISTS.',
+        errorTip: {
+          title: 'CTE (WITH ... AS) không được phép',
+          cause: 'Câu lệnh đang sử dụng Common Table Expression (WITH <tên> AS (...)).',
+          fix: 'Thay CTE bằng truy vấn con trong FROM (...) AS T hoặc WHERE ... IN (SELECT ...).',
+        },
+      };
+    }
+
     // DDL / Constraint / Trigger questions execute against isolated studentDb
     if (question.category === 'ddl' || question.category === 'constraint' || question.category === 'trigger') {
       const warnings: string[] = [];

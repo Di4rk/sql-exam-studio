@@ -292,7 +292,8 @@ WHERE YEAR(PM.NgayMuon) = 2025 AND S.TenSach = 'Lap trinh C++';`,
         prompt: 'Trong các sách có tổng số lượng được mượn nhiều nhất năm 2025, tìm sách xuất hiện trong phiếu mượn có tổng tiền phạt thấp nhất (chỉ xét các phiếu có phát sinh phạt). Thông tin hiển thị: MaSach, TenSach, MaPM, TongPhat.',
         points: 1,
         category: 'dql',
-        referenceSql: `WITH SachMax2025 AS (
+        referenceSql: `SELECT TOP 1 WITH TIES SM.MaSach, SM.TenSach, PM.MaPM, PP.TongPhat
+FROM (
   SELECT TOP 1 WITH TIES S.MaSach, S.TenSach
   FROM SACH S
   JOIN CT_MUON CT ON S.MaSach = CT.MaSach
@@ -300,17 +301,14 @@ WHERE YEAR(PM.NgayMuon) = 2025 AND S.TenSach = 'Lap trinh C++';`,
   WHERE YEAR(PM.NgayMuon) = 2025
   GROUP BY S.MaSach, S.TenSach
   ORDER BY SUM(CT.SoLuong) DESC
-),
-PM_Phat AS (
+) AS SM
+JOIN CT_MUON CT ON SM.MaSach = CT.MaSach
+JOIN PHIEUMUON PM ON CT.MaPM = PM.MaPM
+JOIN (
   SELECT MaPM, SUM(SoTienPhat) AS TongPhat
   FROM PHIEUPHAT
   GROUP BY MaPM
-)
-SELECT TOP 1 WITH TIES SM.MaSach, SM.TenSach, PM.MaPM, PP.TongPhat
-FROM SachMax2025 SM
-JOIN CT_MUON CT ON SM.MaSach = CT.MaSach
-JOIN PHIEUMUON PM ON CT.MaPM = PM.MaPM
-JOIN PM_Phat PP ON PM.MaPM = PP.MaPM
+) AS PP ON PM.MaPM = PP.MaPM
 WHERE YEAR(PM.NgayMuon) = 2025
 ORDER BY PP.TongPhat ASC;`,
       },
@@ -321,18 +319,17 @@ ORDER BY PP.TongPhat ASC;`,
         prompt: 'Liệt kê các sách (MaSach, TenSach) không bao gồm sách tên “Nhap mon lap trinh”, được mượn bởi cả 3 độc giả có tổng số phiếu mượn nhiều nhất.',
         points: 1,
         category: 'dql',
-        referenceSql: `WITH Top3DG AS (
-  SELECT TOP 3 MaDG
-  FROM PHIEUMUON
-  GROUP BY MaDG
-  ORDER BY COUNT(MaPM) DESC
-)
-SELECT S.MaSach, S.TenSach
+        referenceSql: `SELECT S.MaSach, S.TenSach
 FROM SACH S
 WHERE S.TenSach <> 'Nhap mon lap trinh'
   AND NOT EXISTS (
     SELECT *
-    FROM Top3DG D
+    FROM (
+      SELECT TOP 3 MaDG
+      FROM PHIEUMUON
+      GROUP BY MaDG
+      ORDER BY COUNT(MaPM) DESC
+    ) AS D
     WHERE NOT EXISTS (
       SELECT *
       FROM PHIEUMUON PM
@@ -598,7 +595,8 @@ WHERE YEAR(PK.NgayKham) = 2025 AND T.TenThuoc = 'Amoxicillin';`,
         prompt: 'Trong các thuốc có tổng số lượng kê nhiều nhất trong quý I năm 2025, tìm phiếu khám có tổng tiền thuốc cao nhất đã kê thuốc đó. Hiển thị: MaThuoc, TenThuoc, MaPK, TongTienThuoc.',
         points: 1,
         category: 'dql',
-        referenceSql: `WITH TopThuocQ1 AS (
+        referenceSql: `SELECT TOP 1 WITH TIES TT.MaThuoc, TT.TenThuoc, PK.MaPK, P.TongTienThuoc
+FROM (
   SELECT TOP 1 WITH TIES T.MaThuoc, T.TenThuoc
   FROM THUOC T
   JOIN DONTHUOC DT ON T.MaThuoc = DT.MaThuoc
@@ -606,17 +604,14 @@ WHERE YEAR(PK.NgayKham) = 2025 AND T.TenThuoc = 'Amoxicillin';`,
   WHERE YEAR(PK.NgayKham) = 2025 AND DATEPART(QUARTER, PK.NgayKham) = 1
   GROUP BY T.MaThuoc, T.TenThuoc
   ORDER BY SUM(DT.SoLuong) DESC
-),
-PK_Tien AS (
+) AS TT
+JOIN DONTHUOC DT ON TT.MaThuoc = DT.MaThuoc
+JOIN PHIEUKHAM PK ON DT.MaPK = PK.MaPK
+JOIN (
   SELECT MaPK, SUM(ThanhTien) AS TongTienThuoc
   FROM DONTHUOC
   GROUP BY MaPK
-)
-SELECT TOP 1 WITH TIES TT.MaThuoc, TT.TenThuoc, PK.MaPK, P.TongTienThuoc
-FROM TopThuocQ1 TT
-JOIN DONTHUOC DT ON TT.MaThuoc = DT.MaThuoc
-JOIN PHIEUKHAM PK ON DT.MaPK = PK.MaPK
-JOIN PK_Tien P ON PK.MaPK = P.MaPK
+) AS P ON PK.MaPK = P.MaPK
 WHERE YEAR(PK.NgayKham) = 2025 AND DATEPART(QUARTER, PK.NgayKham) = 1
 ORDER BY P.TongTienThuoc DESC;`,
       },
@@ -627,18 +622,17 @@ ORDER BY P.TongTienThuoc DESC;`,
         prompt: 'Liệt kê các thuốc (MaThuoc, TenThuoc) không bao gồm “Siro ho”, đã được kê cho cả 3 bệnh nhân có tổng tiền thuốc cao nhất.',
         points: 1,
         category: 'dql',
-        referenceSql: `WITH Top3BN AS (
-  SELECT TOP 3 PK.MaBN
-  FROM PHIEUKHAM PK
-  JOIN DONTHUOC DT ON PK.MaPK = DT.MaPK
-  GROUP BY PK.MaBN
-  ORDER BY SUM(DT.ThanhTien) DESC
-)
-SELECT T.MaThuoc, T.TenThuoc
+        referenceSql: `SELECT T.MaThuoc, T.TenThuoc
 FROM THUOC T
 WHERE T.TenThuoc <> 'Siro ho'
   AND NOT EXISTS (
-    SELECT * FROM Top3BN B
+    SELECT * FROM (
+      SELECT TOP 3 PK.MaBN
+      FROM PHIEUKHAM PK
+      JOIN DONTHUOC DT ON PK.MaPK = DT.MaPK
+      GROUP BY PK.MaBN
+      ORDER BY SUM(DT.ThanhTien) DESC
+    ) AS B
     WHERE NOT EXISTS (
       SELECT * FROM PHIEUKHAM PK
       JOIN DONTHUOC DT ON PK.MaPK = DT.MaPK
@@ -902,7 +896,8 @@ WHERE YEAR(SC.NgayChieu) = 2025 AND P.TenPhim = 'Mai';`,
         prompt: 'Trong các suất chiếu có số lượng vé đã thanh toán nhiều nhất năm 2025, tìm vé có tổng tiền cao nhất. Hiển thị: MaSuat, TenPhim, MaVe, TongTien.',
         points: 1,
         category: 'dql',
-        referenceSql: `WITH TopSuat AS (
+        referenceSql: `SELECT TOP 1 WITH TIES TS.MaSuat, TS.TenPhim, V.MaVe, V.TongTien
+FROM (
   SELECT TOP 1 WITH TIES SC.MaSuat, P.TenPhim
   FROM SUATCHIEU SC
   JOIN PHIM P ON SC.MaPhim = P.MaPhim
@@ -910,9 +905,7 @@ WHERE YEAR(SC.NgayChieu) = 2025 AND P.TenPhim = 'Mai';`,
   WHERE YEAR(SC.NgayChieu) = 2025 AND V.TrangThai = 'Da thanh toan'
   GROUP BY SC.MaSuat, P.TenPhim
   ORDER BY COUNT(V.MaVe) DESC
-)
-SELECT TOP 1 WITH TIES TS.MaSuat, TS.TenPhim, V.MaVe, V.TongTien
-FROM TopSuat TS
+) AS TS
 JOIN VE V ON TS.MaSuat = V.MaSuat
 WHERE V.TrangThai = 'Da thanh toan'
 ORDER BY V.TongTien DESC;`,
@@ -1186,23 +1179,21 @@ WHERE DB.TenDVB = 'Phong cho VIP';`,
         prompt: 'Trong các chuyến bay có số vé đã xuất nhiều nhất năm 2025, tìm vé có tổng tiền dịch vụ mua thêm cao nhất. Hiển thị: MaCB, MaDV, TongTienDV.',
         points: 1,
         category: 'dql',
-        referenceSql: `WITH TopCB AS (
+        referenceSql: `SELECT TOP 1 WITH TIES T.MaCB, DV.MaDV, DT.TongTienDV
+FROM (
   SELECT TOP 1 WITH TIES CB.MaCB
   FROM CHUYENBAY CB
   JOIN DATVE DV ON CB.MaCB = DV.MaCB
   WHERE YEAR(CB.NgayBay) = 2025 AND DV.TrangThai = 'Da xuat ve'
   GROUP BY CB.MaCB
   ORDER BY COUNT(DV.MaDV) DESC
-),
-DV_Tong AS (
+) AS T
+JOIN DATVE DV ON T.MaCB = DV.MaCB
+JOIN (
   SELECT MaDV, SUM(ThanhTien) AS TongTienDV
   FROM CT_DICHVU
   GROUP BY MaDV
-)
-SELECT TOP 1 WITH TIES T.MaCB, DV.MaDV, DT.TongTienDV
-FROM TopCB T
-JOIN DATVE DV ON T.MaCB = DV.MaCB
-JOIN DV_Tong DT ON DV.MaDV = DT.MaDV
+) AS DT ON DV.MaDV = DT.MaDV
 ORDER BY DT.TongTienDV DESC;`,
       },
       {
@@ -1212,18 +1203,17 @@ ORDER BY DT.TongTienDV DESC;`,
         prompt: 'Liệt kê các dịch vụ bay (MaDVB, TenDVB) không bao gồm “Chon ghe uu tien”, được sử dụng bởi cả 3 hành khách có tổng tiền dịch vụ cao nhất.',
         points: 1,
         category: 'dql',
-        referenceSql: `WITH Top3HK AS (
-  SELECT TOP 3 DV.MaHK
-  FROM DATVE DV
-  JOIN CT_DICHVU CT ON DV.MaDV = CT.MaDV
-  GROUP BY DV.MaHK
-  ORDER BY SUM(CT.ThanhTien) DESC
-)
-SELECT DB.MaDVB, DB.TenDVB
+        referenceSql: `SELECT DB.MaDVB, DB.TenDVB
 FROM DICHVUBAY DB
 WHERE DB.TenDVB <> 'Chon ghe uu tien'
   AND NOT EXISTS (
-    SELECT * FROM Top3HK H
+    SELECT * FROM (
+      SELECT TOP 3 DV.MaHK
+      FROM DATVE DV
+      JOIN CT_DICHVU CT ON DV.MaDV = CT.MaDV
+      GROUP BY DV.MaHK
+      ORDER BY SUM(CT.ThanhTien) DESC
+    ) AS H
     WHERE NOT EXISTS (
       SELECT * FROM DATVE DV
       JOIN CT_DICHVU CT ON DV.MaDV = CT.MaDV
@@ -1477,23 +1467,21 @@ WHERE H.ChuyenMon = 'Yoga';`,
         prompt: 'Trong các huấn luyện viên có tổng số giờ dạy cao nhất năm 2025, tìm đăng ký có tổng phí PT thấp nhất đã tập với HLV đó. Hiển thị: MaHLV, HoTen, MaDK, TongPhiPT.',
         points: 1,
         category: 'dql',
-        referenceSql: `WITH TopHLV AS (
+        referenceSql: `SELECT TOP 1 WITH TIES T.MaHLV, T.HoTen, D.MaDK, D.TongPhiPT
+FROM (
   SELECT TOP 1 WITH TIES H.MaHLV, H.HoTen
   FROM HLV H
   JOIN BUOITAP BT ON H.MaHLV = BT.MaHLV
   WHERE YEAR(BT.NgayTap) = 2025
   GROUP BY H.MaHLV, H.HoTen
   ORDER BY SUM(BT.SoGio) DESC
-),
-DK_Phi AS (
+) AS T
+JOIN BUOITAP BT ON T.MaHLV = BT.MaHLV
+JOIN (
   SELECT MaDK, SUM(PhiPT) AS TongPhiPT
   FROM BUOITAP
   GROUP BY MaDK
-)
-SELECT TOP 1 WITH TIES T.MaHLV, T.HoTen, D.MaDK, D.TongPhiPT
-FROM TopHLV T
-JOIN BUOITAP BT ON T.MaHLV = BT.MaHLV
-JOIN DK_Phi D ON BT.MaDK = D.MaDK
+) AS D ON BT.MaDK = D.MaDK
 ORDER BY D.TongPhiPT ASC;`,
       },
       {
@@ -1503,18 +1491,17 @@ ORDER BY D.TongPhiPT ASC;`,
         prompt: 'Liệt kê các huấn luyện viên (MaHLV, HoTen) không thuộc chuyên môn “Yoga”, đã dạy cho cả 3 hội viên có tổng số tiền thanh toán cao nhất.',
         points: 1,
         category: 'dql',
-        referenceSql: `WITH Top3HV AS (
-  SELECT TOP 3 DK.MaHV
-  FROM DANGKY DK
-  JOIN THANHTOAN TT ON DK.MaDK = TT.MaDK
-  GROUP BY DK.MaHV
-  ORDER BY SUM(TT.SoTien) DESC
-)
-SELECT H.MaHLV, H.HoTen
+        referenceSql: `SELECT H.MaHLV, H.HoTen
 FROM HLV H
 WHERE H.ChuyenMon <> 'Yoga'
   AND NOT EXISTS (
-    SELECT * FROM Top3HV V
+    SELECT * FROM (
+      SELECT TOP 3 DK.MaHV
+      FROM DANGKY DK
+      JOIN THANHTOAN TT ON DK.MaDK = TT.MaDK
+      GROUP BY DK.MaHV
+      ORDER BY SUM(TT.SoTien) DESC
+    ) AS V
     WHERE NOT EXISTS (
       SELECT * FROM DANGKY DK
       JOIN BUOITAP BT ON DK.MaDK = BT.MaDK

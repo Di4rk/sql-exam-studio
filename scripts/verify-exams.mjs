@@ -21,11 +21,17 @@ try {
   let failures = 0;
   let totalChecked = 0;
 
+  const cteRegex = /\bWITH\s+(?:RECURSIVE\s+)?[A-Za-z_[\]"][A-Za-z0-9_[\]"]*\s*(?:\([^)]*\))?\s+AS\s*\(/i;
+
   for (const a of ASSIGNMENTS) {
     const rt = new AssignmentRuntime(SQL);
     try {
       for (const q of a.questions) {
         totalChecked++;
+        if (cteRegex.test(q.referenceSql)) {
+          failures++;
+          console.error(`[CTE-FOUND] ${a.code || a.id} | ${q.title}: referenceSql still uses CTE`);
+        }
         const res1 = rt.runCode(a, q, q.referenceSql, false);
         const res2 = rt.runCode(a, q, q.referenceSql, false);
         if (res1.status !== 'test_success') {
@@ -183,6 +189,21 @@ try {
     topRt.dispose();
   }
   console.log(`TOP WITH TIES checks: ${topPassed}/${topWithTiesTests.length} passed`);
+
+  // CTE ban regression test
+  const cteRt = new AssignmentRuntime(SQL);
+  try {
+    const dummyQ = { id: 'tmp-cte', index: 98, title: 'CTE ban check', prompt: '', points: 1, category: 'dql', referenceSql: '' };
+    const cteRes = cteRt.runCode(qlcuahang, dummyQ, 'WITH T AS (SELECT MaSP FROM SANPHAM) SELECT * FROM T', false);
+    if (cteRes.status === 'exec_error') {
+      console.log(`[PASS-CTE-BAN] Blocked CTE -> ${cteRes.message}`);
+    } else {
+      failures++;
+      console.error(`[FAIL-CTE-BAN] Expected exec_error, got ${cteRes.status}`);
+    }
+  } finally {
+    cteRt.dispose();
+  }
 
   console.log(`Negative checks: ${negCaught}/${negTests.length} mistakes caught`);
   if (failures > 0) process.exitCode = 1;
