@@ -136,6 +136,54 @@ try {
     freshRt.dispose();
   }
 
+  // TOP ... WITH TIES regression tests on QLCUAHANG
+  const topWithTiesTests = [
+    {
+      name: 'TOP (1) WITH TIES parenthesized',
+      sql: 'SELECT TOP (1) WITH TIES MaSP, TenSP, GiaBan FROM SANPHAM ORDER BY GiaBan DESC',
+    },
+    {
+      name: 'TOP 1 WITH TIES ORDER BY select alias',
+      sql: 'SELECT TOP 1 WITH TIES MaKH, COUNT(*) AS SoDon FROM DONHANG GROUP BY MaKH ORDER BY SoDon DESC',
+    },
+    {
+      name: 'TOP 1 WITH TIES ORDER BY column position',
+      sql: 'SELECT TOP 1 WITH TIES MaKH, COUNT(*) AS SoDon FROM DONHANG GROUP BY MaKH ORDER BY 2 DESC',
+    },
+    {
+      name: 'TOP 1 WITH TIES inside IN (...) subquery',
+      sql: 'SELECT MaSP, TenSP FROM SANPHAM WHERE MaSP IN (SELECT TOP 1 WITH TIES MaSP FROM CT_DONHANG GROUP BY MaSP ORDER BY SUM(SoLuong) DESC)',
+    },
+    {
+      name: 'DISTINCT TOP 2 WITH TIES',
+      sql: 'SELECT DISTINCT TOP 2 WITH TIES LoaiSP FROM SANPHAM ORDER BY LoaiSP ASC',
+    },
+  ];
+  const topRt = new AssignmentRuntime(SQL);
+  let topPassed = 0;
+  try {
+    for (const tt of topWithTiesTests) {
+      const dummyQ = { id: 'tmp-top', index: 99, title: tt.name, prompt: '', points: 1, category: 'dql', referenceSql: '' };
+      const res = topRt.runCode(qlcuahang, dummyQ, tt.sql, false);
+      const hasRowRank = (res.columns ?? []).includes('__rowrank');
+      if (
+        (res.status === 'exec_success' || res.status === 'test_success') &&
+        Array.isArray(res.rows) &&
+        res.rows.length > 0 &&
+        !hasRowRank
+      ) {
+        topPassed++;
+        console.log(`[PASS-TOP] ${tt.name} -> ${res.rows.length} row(s), cols=${res.columns.join(',')}`);
+      } else {
+        failures++;
+        console.error(`[FAIL-TOP] ${tt.name} -> ${res.status}: ${res.detail} (cols=${(res.columns ?? []).join(',')})`);
+      }
+    }
+  } finally {
+    topRt.dispose();
+  }
+  console.log(`TOP WITH TIES checks: ${topPassed}/${topWithTiesTests.length} passed`);
+
   console.log(`Negative checks: ${negCaught}/${negTests.length} mistakes caught`);
   if (failures > 0) process.exitCode = 1;
 } finally {

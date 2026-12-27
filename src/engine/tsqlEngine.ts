@@ -292,14 +292,209 @@ function findSelectBlockEnd(sql: string, fromIdx: number): number {
   return sql.length;
 }
 
+function splitTopLevelCommas(str: string): string[] {
+  const parts: string[] = [];
+  let cur = '';
+  let depth = 0;
+  let inStr = false;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (inStr) {
+      cur += ch;
+      if (ch === "'" && str[i + 1] === "'") {
+        cur += str[++i];
+      } else if (ch === "'") {
+        inStr = false;
+      }
+      continue;
+    }
+    if (ch === "'") {
+      inStr = true;
+      cur += ch;
+    } else if (ch === '(') {
+      depth++;
+      cur += ch;
+    } else if (ch === ')') {
+      depth = Math.max(0, depth - 1);
+      cur += ch;
+    } else if (ch === ',' && depth === 0) {
+      if (cur.trim()) parts.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.trim()) parts.push(cur.trim());
+  return parts;
+}
+
+interface ParsedSelectItem {
+  raw: string;
+  expr: string;
+  alias: string;
+  needsInnerAlias: boolean;
+}
+
+const SQL_NON_ALIAS_KEYWORDS = new Set([
+  'END', 'NULL', 'TRUE', 'FALSE', 'ASC', 'DESC', 'AND', 'OR', 'NOT',
+  'IS', 'IN', 'LIKE', 'BETWEEN', 'ELSE', 'THEN', 'WHEN', 'CASE',
+]);
+
+function unquoteIdent(ident: string): string {
+  const t = ident.trim();
+  if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith('[') && t.endsWith(']'))) {
+    return t.slice(1, -1).replace(/""/g, '"');
+  }
+  return t;
+}
+
+function quoteIdent(ident: string): string {
+  return `"${ident.replace(/"/g, '""')}"`;
+}
+
+function parseSelectItems(selectCols: string): { hasStar: boolean; items: ParsedSelectItem[] } {
+  const parts = splitTopLevelCommas(selectCols);
+  let hasStar = false;
+  const items: ParsedSelectItem[] = [];
+
+  for (const raw of parts) {
+    const trimmed = raw.trim();
+    if (trimmed === '*' || /\.\*$/.test(trimmed)) {
+      hasStar = true;
+      items.push({ raw: trimmed, expr: trimmed, alias: trimmed, needsInnerAlias: false });
+      continue;
+    }
+
+    // Explicit AS alias (plain, double-quoted, or bracketed)
+    let depth = 0;
+    let inStr = false;
+    let asIdx = -1;
+    let asLen = 0;
+    for (let i = 0; i < trimmed.length; i++) {
+      const ch = trimmed[i];
+      if (inStr) {
+        if (ch === "'" && trimmed[i + 1] === "'") i++;
+        else if (ch === "'") inStr = false;
+        continue;
+      }
+      if (ch === "'") inStr = true;
+      else if (ch === '(') depth++;
+      else if (ch === ')') depth = Math.max(0, depth - 1);
+      else if (depth === 0) {
+        const m = /^\s+AS\s+/i.exec(trimmed.slice(i));
+        if (m) {
+          asIdx = i;
+          asLen = m[0].length;
+        }
+      }
+    }
+
+    if (asIdx !== -1) {
+      const expr = trimmed.slice(0, asIdx).trim();
+      const alias = unquoteIdent(trimmed.slice(asIdx + asLen));
+      items.push({ raw: trimmed, expr, alias, needsInnerAlias: false });
+      continue;
+    }
+
+    // Simple column or table.column
+    const simpleCol = trimmed.match(/^(?:[A-Za-z0-9_[\]"]+\.)?([A-Za-z_][A-Za-z0-9_]*|"[^"]+"|\[[^\]]+\])$/);
+    if (simpleCol) {
+      const alias = unquoteIdent(simpleCol[1]);
+      items.push({ raw: trimmed, expr: trimmed, alias, needsInnerAlias: false });
+      continue;
+    }
+
+    // Implicit trailing alias: <expr> <alias>
+    const implicitMatch = trimmed.match(/^([\s\S]+?)\s+([A-Za-z_][A-Za-z0-9_]*|"[^"]+"|\[[^\]]+\])$/);
+    if (implicitMatch) {
+      const expr = implicitMatch[1].trim();
+      const candAliasRaw = implicitMatch[2];
+      const candAlias = unquoteIdent(candAliasRaw);
+      const isQuoted = candAliasRaw.startsWith('"') || candAliasRaw.startsWith('[');
+      const lastWordMatch = expr.match(/([A-Za-z_][A-Za-z0-9_]*)$/);
+      const exprEndsWithKeyword = lastWordMatch
+        ? SQL_NON_ALIAS_KEYWORDS.has(lastWordMatch[1].toUpperCase())
+        : false;
+      const exprEndsWithOp = /[+\-*/%=<>!(,]$/.test(expr);
+      if (
+        (isQuoted || !SQL_NON_ALIAS_KEYWORDS.has(candAlias.toUpperCase())) &&
+        !exprEndsWithOp &&
+        !exprEndsWithKeyword
+      ) {
+        items.push({ raw: trimmed, expr, alias: candAlias, needsInnerAlias: false });
+        continue;
+      }
+    }
+
+    items.push({ raw: trimmed, expr: trimmed, alias: trimmed, needsInnerAlias: true });
+  }
+
+  return { hasStar, items };
+}
+
+function resolveOrderByClause(
+  orderClause: string,
+  items: ParsedSelectItem[],
+  forOuterDistinct: boolean
+): string {
+  const parts = splitTopLevelCommas(orderClause);
+  return parts
+    .map((part) => {
+      const m = part.trim().match(
+        /^([\s\S]*?)(\s+(?:ASC|DESC))?(\s+NULLS\s+(?:FIRST|LAST))?$/i
+      );
+      const base = (m ? m[1] : part).trim();
+      const dir = m?.[2] ?? '';
+      const nulls = m?.[3] ?? '';
+
+      // Positional column index (e.g. ORDER BY 2 DESC)
+      if (/^[1-9]\d*$/.test(base)) {
+        const idx = Number(base) - 1;
+        if (idx >= 0 && idx < items.length) {
+          const it = items[idx];
+          const target = forOuterDistinct ? quoteIdent(it.alias) : `(${it.expr})`;
+          return `${target}${dir}${nulls}`;
+        }
+      }
+
+      // Identifier matching a select alias (e.g. ORDER BY SoDon DESC)
+      if (/^([A-Za-z_][A-Za-z0-9_]*|"[^"]+"|\[[^\]]+\])$/.test(base)) {
+        const key = unquoteIdent(base).toUpperCase();
+        const found = items.find((it) => it.alias.toUpperCase() === key);
+        if (found) {
+          if (forOuterDistinct) {
+            return `${quoteIdent(found.alias)}${dir}${nulls}`;
+          }
+          if (found.expr.toUpperCase() !== base.toUpperCase()) {
+            return `(${found.expr})${dir}${nulls}`;
+          }
+        }
+      }
+
+      // Qualified tbl.col in DISTINCT outer rank
+      if (forOuterDistinct) {
+        const upperBase = base.toUpperCase();
+        const tailCol = base.includes('.') ? unquoteIdent(base.split('.').pop() || '').toUpperCase() : upperBase;
+        const found = items.find(
+          (it) => it.expr.toUpperCase() === upperBase || it.alias.toUpperCase() === tailCol
+        );
+        if (found) {
+          return `${quoteIdent(found.alias)}${dir}${nulls}`;
+        }
+      }
+
+      return `${base}${dir}${nulls}`;
+    })
+    .join(', ');
+}
+
 function transformTopClauses(sql: string): string {
   let out = sql;
-  const topRegex = /\bSELECT\s+(DISTINCT\s+)?TOP\s+(\d+)\s+(WITH\s+TIES\s+)?/i;
   let safety = 0;
   while (safety < 30) {
     safety++;
     let match: RegExpExecArray | null = null;
-    const globalRegex = /\bSELECT\s+(DISTINCT\s+)?TOP\s+(\d+)\s+(WITH\s+TIES\s+)?/gi;
+    const globalRegex = /\bSELECT\s+(DISTINCT\s+)?TOP\s*(?:\(\s*(\d+)\s*\)|(\d+))\s+(WITH\s+TIES\s+)?/gi;
     while ((match = globalRegex.exec(out)) !== null) {
       const prefix = out.slice(0, match.index);
       const quoteCount = (prefix.match(/'/g) || []).length;
@@ -310,8 +505,8 @@ function transformTopClauses(sql: string): string {
 
     const selectStart = match.index;
     const hasDistinct = Boolean(match[1]);
-    const topN = Number(match[2]);
-    const withTies = Boolean(match[3]);
+    const topN = Number(match[2] ?? match[3]);
+    const withTies = Boolean(match[4]);
     const afterTop = selectStart + match[0].length;
     const blockEnd = findSelectBlockEnd(out, afterTop);
     const body = out.slice(afterTop, blockEnd);
@@ -334,12 +529,29 @@ function transformTopClauses(sql: string): string {
         } else {
           const selectCols = mainBeforeOrder.slice(0, fromIdxRel).trim();
           const fromToEnd = mainBeforeOrder.slice(fromIdxRel).trim();
-          const rebuilt = `SELECT * FROM (SELECT ${hasDistinct ? 'DISTINCT ' : ''}${selectCols}, RANK() OVER (ORDER BY ${orderClause}) AS __rowrank ${fromToEnd}) WHERE __rowrank <= ${topN}`;
+          const parsed = parseSelectItems(selectCols);
+          const useExplicitCols = !parsed.hasStar && parsed.items.length > 0;
+          const outerCols = useExplicitCols
+            ? parsed.items.map((it) => quoteIdent(it.alias)).join(', ')
+            : '*';
+          const innerSelectCols = useExplicitCols
+            ? parsed.items
+                .map((it) => (it.needsInnerAlias ? `${it.expr} AS ${quoteIdent(it.alias)}` : it.raw))
+                .join(', ')
+            : selectCols;
+
+          let rebuilt: string;
+          if (hasDistinct) {
+            const resolvedOrder = resolveOrderByClause(orderClause, parsed.items, true);
+            rebuilt = `SELECT ${outerCols} FROM (SELECT *, RANK() OVER (ORDER BY ${resolvedOrder}) AS __rowrank FROM (SELECT DISTINCT ${innerSelectCols} ${fromToEnd})) WHERE __rowrank <= ${topN} ORDER BY __rowrank`;
+          } else {
+            const resolvedOrder = resolveOrderByClause(orderClause, parsed.items, false);
+            rebuilt = `SELECT ${outerCols} FROM (SELECT ${innerSelectCols}, RANK() OVER (ORDER BY ${resolvedOrder}) AS __rowrank ${fromToEnd}) WHERE __rowrank <= ${topN} ORDER BY __rowrank`;
+          }
           out = out.slice(0, selectStart) + rebuilt + out.slice(blockEnd);
         }
       }
     }
-    void topRegex;
   }
   return out;
 }
